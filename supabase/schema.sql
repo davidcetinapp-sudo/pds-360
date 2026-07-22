@@ -267,6 +267,15 @@ create table if not exists public.avance_diario (
   created_at         timestamptz default now()
 );
 
+-- Catálogo de actividades adicionales (autocompletado, se reutiliza entre reportes)
+create table if not exists public.actividades_adicionales_catalogo (
+  id          uuid primary key default gen_random_uuid(),
+  nombre      text not null,
+  veces_usada integer not null default 0,
+  activo      boolean not null default true,
+  created_at  timestamptz default now()
+);
+
 -- Actividades adicionales reportadas (no estaban en el catálogo del día)
 create table if not exists public.actividades_adicionales_reporte (
   id                    uuid primary key default gen_random_uuid(),
@@ -436,6 +445,8 @@ alter table public.fotos_reporte               enable row level security;
 alter table public.calendario                  enable row level security;
 alter table public.bitacora_decisiones         enable row level security;
 alter table public.log_cambios                 enable row level security;
+alter table public.actividades_adicionales_catalogo enable row level security;
+alter table public.actividades_adicionales_reporte  enable row level security;
 
 -- ============================================================
 -- 13. POLÍTICAS RLS
@@ -490,6 +501,19 @@ create policy "bit_select"  on public.bitacora_decisiones for select to authenti
 create policy "bit_write"   on public.bitacora_decisiones for insert to authenticated with check (get_my_role() in ('admin','lider','tecnico'));
 create policy "log_select"  on public.log_cambios         for select to authenticated using (get_my_role() in ('admin','gerencia'));
 create policy "log_insert"  on public.log_cambios         for insert to authenticated with check (true);
+
+-- Catálogo de adicionales: cualquier técnico puede consultarlo y ampliarlo (autocompletado libre)
+create policy "aac_select" on public.actividades_adicionales_catalogo for select to authenticated using (true);
+create policy "aac_write"  on public.actividades_adicionales_catalogo for all    to authenticated using (get_my_role() in ('admin','lider','tecnico'));
+
+-- Adicionales reportadas: el dueño del reporte (o admin/líder) puede leer/escribir sus filas
+create policy "aar_all" on public.actividades_adicionales_reporte for all to authenticated using (
+  exists (
+    select 1 from public.reportes_avance r
+    where r.id = actividades_adicionales_reporte.reporte_id
+      and (r.usuario_id = auth.uid() or get_my_role() in ('admin','lider'))
+  )
+);
 
 -- ============================================================
 -- 14. DATOS INICIALES — Maquinaria
