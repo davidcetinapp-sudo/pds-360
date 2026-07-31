@@ -106,6 +106,31 @@ const ZH_ACTIVIDADES_MAP=buildNormMap(ZH_ACTIVIDADES_RAW);
 function zhCargo(cargo:string):string{ return ZH_CARGOS_MAP.get(normKey(cargo))||''; }
 function zhActividad(act:string):string{ return ZH_ACTIVIDADES_MAP.get(normKey(act))||''; }
 
+// Cargos con variantes de género/registro que deben contarse como UNA sola columna/fila en el
+// reporte (ej. Biólogo/Bióloga, Inspector/Inspectora Ambiental). Técnico/Técnico Forestal y los
+// que solo difieren en tildes o espacios ya se fusionan solos vía normKey(); estos son pares que
+// son palabras distintas y por eso necesitan alias explícito.
+const CARGO_MERGE_KEY:Record<string,string> = {
+  [normKey('Bióloga')]: normKey('Biólogo'),
+  [normKey('Inspectora Ambiental')]: normKey('Inspector Ambiental'),
+};
+const CARGO_MERGE_LABEL:Record<string,string> = {
+  [normKey('Biólogo')]: 'BIOLOGO/A',
+  [normKey('Inspector Ambiental')]: 'INSPECTOR(A) AMBIENTAL',
+};
+function cargoBucketKey(cargo:string):string{
+  const nk=normKey(cargo);
+  return CARGO_MERGE_KEY[nk]||nk;
+}
+// No se muestran como columna en la matriz de cargos del reporte.
+const CARGO_EXCLUIR_MATRIZ=new Set(['Asistente Administrativa - SST'].map(normKey));
+// No se muestran en el resumen inferior de líderes sin actividad asignada ese día.
+const CARGO_EXCLUIR_RESUMEN=new Set([
+  'Oficial de Obra','Inspector SST','Coordinador Ambiental','Lider de Calidad','Topografo',
+  'Residente SST','Ingeniero Residente','Asistente de Recursos Humanos','Jefe de Obra',
+  'Profesional SST','Lider de Cuadrilla','Lider de Cuarilla',
+].map(normKey));
+
 // Construye una hoja del "Reporte personal diario" (ES/中文) para UNA fecha, a partir de las
 // actividades_programadas/personal_asignado ya filtradas a esa fecha. Compartida por el botón
 // de un solo día y por el export por rango (una hoja por fecha en el mismo libro), para no
@@ -118,7 +143,8 @@ function buildReporteDiarioSheet(
 ):XLSX.WorkSheet{
   const numeroPorActividad=new Map<string,number>();
   let siguienteNumero=1;
-  const camposUsados=new Set<string>();
+  const camposUsados=new Set<string>(); // claves canónicas (normKey, variantes ya fusionadas)
+  const cargoLabel=new Map<string,string>(); // clave canónica → etiqueta a mostrar
   const supervisorLiderIds=new Set<string>();
 
   const filas=acts.map(a=>{
@@ -133,35 +159,42 @@ function buildReporteDiarioSheet(
     const persAct=pa.filter(p=>p.actividad_programada_id===a.id as string);
     const counts:Record<string,number>={};
     persAct.forEach(p=>{
-      const cargo=persMap[p.personal_id as string]?.cargo_es||'';
-      if(!cargo) return;
-      camposUsados.add(cargo);
-      counts[cargo]=(counts[cargo]||0)+1;
+      const cargoRaw=persMap[p.personal_id as string]?.cargo_es||'';
+      if(!cargoRaw) return;
+      const bucket=cargoBucketKey(cargoRaw);
+      if(CARGO_EXCLUIR_MATRIZ.has(bucket)) return;
+      camposUsados.add(bucket);
+      if(!cargoLabel.has(bucket)) cargoLabel.set(bucket,CARGO_MERGE_LABEL[bucket]||cargoRaw.trim().replace(/\s+/g,' '));
+      counts[bucket]=(counts[bucket]||0)+1;
     });
     return{numero:numeroPorActividad.get(actId)!,actividad_es:actRow?.actividad_es||'',ubicacion,liderNombre:liderRow?.nombre||'',liderCargo:liderRow?.cargo_es||'',counts};
   });
 
-  const CAMPO_ORDEN=['Ayudante de Obra','Motosierrista','Guadañador','Medico Veterinario'];
-  const conocidos=CAMPO_ORDEN.filter(c=>camposUsados.has(c));
-  const resto=[...camposUsados].filter(c=>!CAMPO_ORDEN.includes(c)).sort((a,b)=>a.localeCompare(b));
-  const columnasCampo=conocidos.concat(resto).length?conocidos.concat(resto):['Personal'];
+  const CAMPO_ORDEN=['Ayudante de Obra','Motosierrista','Guadañador','Medico Veterinario'].map(normKey);
+  const conocidos=CAMPO_ORDEN.filter(k=>camposUsados.has(k));
+  const resto=[...camposUsados].filter(k=>!CAMPO_ORDEN.includes(k))
+    .sort((a,b)=>(cargoLabel.get(a)||a).localeCompare(cargoLabel.get(b)||b));
+  let columnasKeys=conocidos.concat(resto);
+  if(!columnasKeys.length){ columnasKeys=['__personal__']; cargoLabel.set('__personal__','Personal'); }
+  const columnasCampo=columnasKeys.map(k=>cargoLabel.get(k)||k);
 
   const colTotal=5+columnasCampo.length; // 0-based: A0 B1 C2 D3 E4 F5..
   const colUltimoCampo=colTotal-1;
   const colLetra=(i:number)=>XLSX.utils.encode_col(i);
 
   const aoa:unknown[][]=[];
-  aoa.push(['','活动','','位置','主管',...columnasCampo.map(c=>zhCargo(c)),'']);
+  aoa.push(['','活动','','位置','主管',...columnasKeys.map(k=>zhCargo(k)),'']);
   aoa.push(['','  Actividad','','ubicacion','supervisor',...columnasCampo,'total']);
   filas.forEach(f=>{
     const actZh=zhActividad(f.actividad_es);
     const cargoZh=zhCargo(f.liderCargo);
     const supervisorTxt=f.liderNombre?`${f.liderNombre}\n${f.liderCargo}${cargoZh?('/'+cargoZh):''}`:'';
-    aoa.push([f.numero,f.actividad_es,actZh,f.ubicacion,supervisorTxt,...columnasCampo.map(c=>f.counts[c]||''),'']);
+    aoa.push([f.numero,f.actividad_es,actZh,f.ubicacion,supervisorTxt,...columnasKeys.map(k=>f.counts[k]||''),'']);
   });
   aoa.push([]); // fila de gran total (se completa abajo con fórmula)
 
-  const lideresResumen=(catalogs.lideres||[]).filter(l=>l.activo!==false&&!supervisorLiderIds.has(l.id));
+  const lideresResumen=(catalogs.lideres||[]).filter(l=>
+    l.activo!==false&&!supervisorLiderIds.has(l.id)&&!CARGO_EXCLUIR_RESUMEN.has(normKey(l.cargo_es||'')));
   const ordenCargos:string[]=[];
   const porCargo:Record<string,{nombre:string}[]>={};
   lideresResumen.forEach(l=>{
@@ -183,12 +216,12 @@ function buildReporteDiarioSheet(
   const ultimaFilaDatos=primeraFilaDatos+filas.length-1;
   filas.forEach((f,i)=>{
     const r=primeraFilaDatos+i;
-    const valor=columnasCampo.reduce((s,c)=>s+(f.counts[c]||0),0);
+    const valor=columnasKeys.reduce((s,k)=>s+(f.counts[k]||0),0);
     ws[XLSX.utils.encode_cell({r,c:colTotal})]={t:'n',v:valor,f:`SUM(${colLetra(5)}${r+1}:${colLetra(colUltimoCampo)}${r+1})`};
   });
   const filaTotal=ultimaFilaDatos+1; // 0-based
   const excelFilaIni=primeraFilaDatos+1, excelFilaFin=ultimaFilaDatos+1;
-  const totalValor=filas.reduce((s,f)=>s+columnasCampo.reduce((s2,c)=>s2+(f.counts[c]||0),0),0)+filas.filter(f=>f.liderNombre).length;
+  const totalValor=filas.reduce((s,f)=>s+columnasKeys.reduce((s2,k)=>s2+(f.counts[k]||0),0),0)+filas.filter(f=>f.liderNombre).length;
   ws[XLSX.utils.encode_cell({r:filaTotal,c:colTotal})]={t:'n',v:totalValor,
     f:`SUM(${colLetra(colTotal)}${excelFilaIni}:${colLetra(colTotal)}${excelFilaFin})+COUNTIF(E${excelFilaIni}:E${excelFilaFin},"*")`};
 
@@ -755,32 +788,6 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false}:{
     finally{setRangeLoading(false);}
   }
 
-  async function exportRangeExcel(){
-    const d=await fetchRangeData(); if(!d||!catalogs) return;
-    const rows:Record<string,unknown>[]=[];
-    d.acts.forEach(a=>{
-      const prog=d.progs.find(p=>p.id===a.programacion_id as string);
-      const espRow=catalogs.especialidades_actividades.find(e=>e.id===a.especialidad_id as string);
-      const actRow=catalogs.especialidades_actividades.find(e=>e.id===a.actividad_id as string);
-      const areaRow=catalogs.areas.find(ar=>ar.id===a.area_id as string);
-      const liderRow=catalogs.lideres.find(l=>l.id===a.lider_id as string);
-      const areasAd=((a.areas_adicionales as string[])||[]).map(id=>catalogs.areas.find(ar=>ar.id===id)?.area_es||id).join(', ');
-      const maqStr=((a.maquinaria_ids as string[])||[]).map(id=>{const mq=maquinaria.find(x=>x.id===id);return mq?(mq.nombre||`${mq.item_id} (${mq.tipo})`):id;}).join(', ');
-      const persAct=d.pa.filter(p=>p.actividad_programada_id===a.id as string);
-      const persNombres=persAct.map(p=>{const ps=p.personal as Record<string,unknown>;return`${ps?.nombre||p.documento_personal} (${ps?.cargo_es||''})`;}).join(', ');
-      rows.push({
-        Fecha:prog?.fecha||'',Especialidad:espRow?.especialidad_es||'',Actividad:actRow?.actividad_es||'',
-        'Área Principal':areaRow?.area_es||'','Áreas Adicionales':areasAd,
-        Líder:liderRow?.nombre||'',Personal:persNombres,Maquinaria:maqStr,
-        'Rendimiento Esperado':a.rendimiento_esperado||'',Observaciones:a.observacion_es||'',
-      });
-    });
-    const wb=XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(rows),'Planeacion');
-    XLSX.writeFile(wb,`Planeacion_${rangeIni}_${rangeFin}.xlsx`);
-    showToast('ok','Excel descargado');
-  }
-
   async function exportRangePDF(){
     const d=await fetchRangeData(); if(!d||!catalogs) return;
     const conMapaRange=d.acts.filter(a=>((a.map_points as MapPoint[])||[]).length>0);
@@ -1162,7 +1169,6 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false}:{
             </div>
           </div>
           <div className="flex gap-2 flex-wrap">
-            <button className="btn-primary text-xs" disabled={rangeLoading} onClick={exportRangeExcel}>{rangeLoading?'Cargando…':'📥 Excel por rango'}</button>
             <button className="btn-primary text-xs" disabled={rangeLoading} onClick={exportRangeReporteDiario}>{rangeLoading?'Cargando…':'📥 Reporte diario ES/中文 por rango'}</button>
             <button className="btn-secondary text-xs" disabled={rangeLoading} onClick={exportRangePDF}>{rangeLoading?'Cargando…':'🖨️ PDF por rango'}</button>
           </div>
