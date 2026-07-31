@@ -402,8 +402,8 @@ export default function App() {
   const canPlanear=['admin','lider','tecnico','gerencia','cliente'].includes(u.rol);
   const canReporte=['admin','lider','tecnico','gerencia'].includes(u.rol);
   const canApprove=['admin','lider'].includes(u.rol);
-  const canViewReports=['admin','lider','tecnico','gerencia','cliente'].includes(u.rol);
-  const canViewDashboard=['admin','lider','tecnico','gerencia','cliente','visualizador'].includes(u.rol);
+  const canViewReports=['admin','lider','tecnico','gerencia'].includes(u.rol);
+  const canViewDashboard=['admin','lider','tecnico','gerencia','visualizador'].includes(u.rol);
 
   function cambiarVista(v:AppView){
     if(u.rol==='visualizador'&&v!=='dashboard'&&v!=='home'){
@@ -446,8 +446,8 @@ function Header({user,onLogout,setView,currentView,notifs,onReadNotifs}:{
     {key:'reporte'   as AppView,label:'Reporte',    labelEn:'Report',     show:['admin','lider','tecnico','gerencia'].includes(user.rol)},
     {key:'aprobacion'as AppView,label:'Aprobar',    labelEn:'Approve',    show:['admin','lider'].includes(user.rol)},
     {key:'solicitudes'as AppView,label:'Solicitudes',labelEn:'Requests',  show:['admin','lider'].includes(user.rol)},
-    {key:'dashboard' as AppView,label:'Dashboard',  labelEn:'Dashboard',  show:['admin','lider','tecnico','gerencia','cliente','visualizador'].includes(user.rol)},
-    {key:'informes'  as AppView,label:'Informes',   labelEn:'Reports',    show:['admin','lider','tecnico','gerencia','cliente'].includes(user.rol)},
+    {key:'dashboard' as AppView,label:'Dashboard',  labelEn:'Dashboard',  show:['admin','lider','tecnico','gerencia','visualizador'].includes(user.rol)},
+    {key:'informes'  as AppView,label:'Informes',   labelEn:'Reports',    show:['admin','lider','tecnico','gerencia'].includes(user.rol)},
     {key:'catalogos' as AppView,label:'Catálogos',  labelEn:'Catalogs',   show:user.rol==='admin'},
     {key:'maquinaria'as AppView,label:'Maquinaria', labelEn:'Machinery',  show:user.rol==='admin'},
     {key:'config_act'as AppView,label:'Config. Act.',labelEn:'Act. Config',show:user.rol==='admin'},
@@ -553,6 +553,7 @@ function LoginScreen({onLogin,showToast,toast}:{
 function HomeScreen({user,setView,notifs}:{user:Profile;setView:(v:AppView)=>void;notifs:Notif[]}){
   const canEdit=['admin','lider','tecnico'].includes(user.rol);
   const canApprove=['admin','lider'].includes(user.rol);
+  const noEsCliente=user.rol!=='cliente'; // el resto de roles no cambia, solo se restringe cliente
   return(
     <div className="space-y-6">
       <div className="text-center py-4">
@@ -579,9 +580,9 @@ function HomeScreen({user,setView,notifs}:{user:Profile;setView:(v:AppView)=>voi
       )}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 max-w-2xl mx-auto">
         {canApprove&&<QBtn icon="✅" label="Aprobar" onClick={()=>setView('aprobacion')}/>}
-        <QBtn icon="📈" label="Dashboard" onClick={()=>setView('dashboard')}/>
-        <QBtn icon="📁" label="Informes" onClick={()=>setView('informes')}/>
-        <QBtn icon="📝" label="Solicitudes" onClick={()=>setView('solicitudes')}/>
+        {noEsCliente&&<QBtn icon="📈" label="Dashboard" onClick={()=>setView('dashboard')}/>}
+        {noEsCliente&&<QBtn icon="📁" label="Informes" onClick={()=>setView('informes')}/>}
+        {noEsCliente&&<QBtn icon="📝" label="Solicitudes" onClick={()=>setView('solicitudes')}/>}
         {user.rol==='admin'&&<QBtn icon="⚙️" label="Catálogos" onClick={()=>setView('catalogos')}/>}
         {user.rol==='admin'&&<QBtn icon="🔧" label="Maquinaria" onClick={()=>setView('maquinaria')}/>}
         {user.rol==='admin'&&<QBtn icon="📐" label="Config. Act." onClick={()=>setView('config_act')}/>}
@@ -779,6 +780,7 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false}:{
   }
 
   async function exportRangePDF(){
+    const esCliente=user.rol==='cliente';
     const d=await fetchRangeData(); if(!d||!catalogs) return;
     const conMapaRange=d.acts.filter(a=>((a.map_points as MapPoint[])||[]).length>0);
     const imagenesMapasRange:Record<string,string|null>={};
@@ -832,10 +834,33 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false}:{
         const mapaImgRange=imagenesMapasRange[act.id as string];
         const mapaHTML=mapaImgRange?`<div style="margin-bottom:10px"><img src="${mapaImgRange}" style="height:100px;border:1px solid #e2e8f0;border-radius:6px"/></div>`:'';
         const persAct=d.pa.filter(p=>p.actividad_programada_id===act.id as string);
-        const personalFilas=persAct.map((p,i)=>{
-          const ps=p.personal as Record<string,unknown>;
-          return `<tr><td class="num-cell">${i+1}</td><td><strong>${ps?.nombre as string||'—'}</strong></td><td>${p.documento_personal as string||'—'}</td><td>${ps?.cargo_es as string||'—'}</td></tr>`;
-        }).join('');
+        // Cliente: sin nombres ni documento de personal de campo, solo cargo + cantidad.
+        let personalHTML='<div style="font-size:10px;color:#94a3b8;font-style:italic">Sin personal asignado</div>';
+        if(persAct.length&&esCliente){
+          const porCargo:Record<string,number>={};
+          persAct.forEach(p=>{
+            const cargo=(p.personal as Record<string,unknown>)?.cargo_es as string||'Sin cargo';
+            porCargo[cargo]=(porCargo[cargo]||0)+1;
+          });
+          const filasCargo=Object.entries(porCargo).map(([cargo,n])=>`<tr><td>${cargo}</td><td>${n}</td></tr>`).join('');
+          personalHTML=`
+              <div class="personal-titulo">👥 Personal asignado</div>
+              <table class="personal-table">
+                <thead><tr><th>Cargo</th><th>Cantidad</th></tr></thead>
+                <tbody>${filasCargo}</tbody>
+              </table>`;
+        } else if(persAct.length){
+          const personalFilas=persAct.map((p,i)=>{
+            const ps=p.personal as Record<string,unknown>;
+            return `<tr><td class="num-cell">${i+1}</td><td><strong>${ps?.nombre as string||'—'}</strong></td><td>${p.documento_personal as string||'—'}</td><td>${ps?.cargo_es as string||'—'}</td></tr>`;
+          }).join('');
+          personalHTML=`
+              <div class="personal-titulo">👥 Personal asignado</div>
+              <table class="personal-table">
+                <thead><tr><th>N</th><th>Nombre</th><th>Documento</th><th>Cargo</th></tr></thead>
+                <tbody>${personalFilas}</tbody>
+              </table>`;
+        }
         return `
           <div class="act-card">
             <div class="act-header">
@@ -852,12 +877,7 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false}:{
               </div>
               ${maqHTML}
               ${mapaHTML}
-              ${persAct.length?`
-              <div class="personal-titulo">👥 Personal asignado</div>
-              <table class="personal-table">
-                <thead><tr><th>N</th><th>Nombre</th><th>Documento</th><th>Cargo</th></tr></thead>
-                <tbody>${personalFilas}</tbody>
-              </table>`:'<div style="font-size:10px;color:#94a3b8;font-style:italic">Sin personal asignado</div>'}
+              ${personalHTML}
             </div>
           </div>`;
       }).join('');
@@ -877,7 +897,7 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false}:{
   }
 
   const loadFecha=useCallback(async()=>{
-    if(!fecha) return;
+    if(!fecha||readOnly) return; // cliente: no tiene planeación propia, no hace falta cargarla
     const{data:bl}=await supabase.from('personal_asignado')
       .select('documento_personal,usuario_id')
       .eq('fecha',fecha).neq('usuario_id',user.id);
@@ -914,7 +934,7 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false}:{
       }
     }
     setEstado('nuevo'); setProgId(null); setActividades([emptyAct()]); setLoadedUpdatedAt(null);
-  },[fecha,user.id]);
+  },[fecha,user.id,readOnly]);
 
   useEffect(()=>{loadFecha();},[loadFecha]);
 
@@ -1127,19 +1147,21 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false}:{
           </div>
         </div>
       )}
-      <div className="card p-4 flex flex-col sm:flex-row gap-3 items-end justify-between flex-wrap">
-        <div className="flex-1 min-w-[160px]"><label className="label">Fecha</label><input type="date" className="input" value={fecha} onChange={e=>setFecha(e.target.value)}/></div>
-        <div className="flex items-center gap-3 flex-wrap">
-          {estado==='nuevo'&&<span className="badge bg-slate-200 text-slate-700">Nuevo</span>}
-          {estado==='borrador'&&<span className="badge-borrador">Borrador</span>}
-          {estado==='enviado'&&<span className="badge-enviado">Enviado</span>}
-          <button className="btn-secondary text-xs" disabled={diarioLoading} onClick={exportarExcel}>{diarioLoading?'Cargando…':'📥 Excel día'}</button>
-          <button className="btn-secondary text-xs" onClick={imprimirPlan}>🖨️ PDF día</button>
-          <button className="btn-secondary text-xs" onClick={()=>setShowRange(v=>!v)}>📅 Exportar por rango</button>
+      {!readOnly&&(
+        <div className="card p-4 flex flex-col sm:flex-row gap-3 items-end justify-between flex-wrap">
+          <div className="flex-1 min-w-[160px]"><label className="label">Fecha</label><input type="date" className="input" value={fecha} onChange={e=>setFecha(e.target.value)}/></div>
+          <div className="flex items-center gap-3 flex-wrap">
+            {estado==='nuevo'&&<span className="badge bg-slate-200 text-slate-700">Nuevo</span>}
+            {estado==='borrador'&&<span className="badge-borrador">Borrador</span>}
+            {estado==='enviado'&&<span className="badge-enviado">Enviado</span>}
+            <button className="btn-secondary text-xs" disabled={diarioLoading} onClick={exportarExcel}>{diarioLoading?'Cargando…':'📥 Excel día'}</button>
+            <button className="btn-secondary text-xs" onClick={imprimirPlan}>🖨️ PDF día</button>
+            <button className="btn-secondary text-xs" onClick={()=>setShowRange(v=>!v)}>📅 Exportar por rango</button>
+          </div>
         </div>
-      </div>
+      )}
 
-      {showRange&&(
+      {(showRange||readOnly)&&(
         <div className="card p-4 space-y-3 border-2 border-blue-200 bg-blue-50">
           <h4 className="font-bold text-[#003b7a] text-sm">📅 Exportar planeación por rango</h4>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
@@ -1165,7 +1187,7 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false}:{
         </div>
       )}
 
-      {actividades.map((a,idx)=>(
+      {!readOnly&&actividades.map((a,idx)=>(
         <ActCard key={a.uid} index={idx} act={a} catalogs={catalogs} maquinaria={maquinaria}
           blockedMap={blockedMap} readOnly={isRO}
           otherUsedPersonalIds={actividades.filter(x=>x.uid!==a.uid).flatMap(x=>x.personal.map(p=>p.personal_id))}
@@ -1173,11 +1195,13 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false}:{
           onRemove={()=>setActividades(arr=>arr.length<=1?arr:arr.filter(x=>x.uid!==a.uid))}/>
       ))}
 
-      <div className="flex flex-wrap gap-2">
-        {!isRO&&<button className="btn-secondary" onClick={()=>setActividades(a=>[...a,emptyAct()])}>+ Actividad</button>}
-        {!isRO&&<><button className="btn-primary" disabled={saving} onClick={()=>save('borrador')}>{saving?'Guardando…':'Guardar borrador'}</button><button className="btn-success" disabled={saving} onClick={()=>save('enviado')}>{saving?'Enviando…':'Enviar planeación'}</button></>}
-        {isRO&&<button className="btn-secondary" disabled={saving} onClick={async()=>{if(!window.confirm('¿Reabrir como borrador?'))return;setSaving(true);await supabase.from('programaciones').update({estado:'borrador'}).eq('id',progId!);setEstado('borrador');setSaving(false);}}>Reabrir</button>}
-      </div>
+      {!readOnly&&(
+        <div className="flex flex-wrap gap-2">
+          {!isRO&&<button className="btn-secondary" onClick={()=>setActividades(a=>[...a,emptyAct()])}>+ Actividad</button>}
+          {!isRO&&<><button className="btn-primary" disabled={saving} onClick={()=>save('borrador')}>{saving?'Guardando…':'Guardar borrador'}</button><button className="btn-success" disabled={saving} onClick={()=>save('enviado')}>{saving?'Enviando…':'Enviar planeación'}</button></>}
+          {isRO&&<button className="btn-secondary" disabled={saving} onClick={async()=>{if(!window.confirm('¿Reabrir como borrador?'))return;setSaving(true);await supabase.from('programaciones').update({estado:'borrador'}).eq('id',progId!);setEstado('borrador');setSaving(false);}}>Reabrir</button>}
+        </div>
+      )}
     </div>
   );
 }
