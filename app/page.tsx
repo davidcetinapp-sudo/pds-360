@@ -44,6 +44,157 @@ function today():string {
 function gid():string { return Math.random().toString(36).slice(2)+Date.now().toString(36); }
 function sem(p:number):string { return p>=70?'🟢':p>=50?'🟡':'🔴'; }
 
+// ── Traducción ES→ZH para el "Reporte personal diario" (Planear → Excel día) ──
+// Diccionario técnico fijo: solo se traduce lo que conocemos con certeza (evita
+// interpretaciones ambiguas). Cargos/actividades nuevos que no estén aquí salen
+// en blanco en la columna china hasta que se agregue la traducción a esta lista.
+const ZH_CARGOS_RAW:Record<string,string> = {
+  'Arqueólogo':'考古', 'Inspector Ambiental':'环境监督员', 'Técnico Forestal':'森林技术员', 'Biólogo':'生物专家',
+  'Ayudante de Obra':'小工', 'Motosierrista':'油锯工', 'Guadañador':'割草工', 'Médico Veterinario':'兽医',
+  'Residente Ambiental':'环境驻场工程师', 'Profesional Ambiental':'环境工程师', 'Jefe de Biólogos':'生物专家负责人',
+  'Ingeniero Forestal':'林业负责人', 'Profesional Abiótico':'非生物专家负责人', 'Especialista Social':'社区管理负责人',
+  'Asistente Socioambiental':'社会环境助理',
+  // verificados contra el catálogo real en Supabase (cargo_es de personal/lideres)
+  'Ingeniera Forestal':'林业工程师', 'Bióloga':'生物专家', 'Inspector SST':'安全监督员', 'Lider de Calidad':'质量负责人',
+  'Profesional SIG':'GIS专业人员', 'Profesional de Arqueologia':'考古专业人员', 'Residente SST':'安全常驻工程师',
+  'Oficial de Obra':'工长', 'Coordinador Ambiental':'环境协调员', 'Asistente de Recursos Humanos':'人力资源助理',
+  'Jefe de Obra':'工程负责人', 'Topografo':'测量员', 'Asistente Administrativa - SST':'安全行政助理',
+  'Auxiliar Logistico':'后勤助理', 'Cadenero':'测量助理', 'Operador Chiper':'粉碎机操作员',
+  'Lider de Biologos':'生物专家负责人', 'Inspector de Arqueologia':'考古监督员', 'Inspectora Ambiental':'环境监督员',
+  'Lider de Cuarilla':'班组负责人', 'Profesional SST':'安全专业人员', 'Ingeniero Residente':'常驻工程师',
+  'Site Manager':'现场经理', 'Conductor':'司机', 'Conductor de Volqueta':'自卸车司机', 'Operador Multiple':'多功能设备操作员',
+  'Auxiliar Tecnico Forestal':'森林技术助理', 'Operador de Motosierra':'油锯操作员', 'Ayudante Forestal':'林业助理工',
+};
+const ZH_ACTIVIDADES_RAW:Record<string,string> = {
+  'monitoreo-arqueologia':'考古监测', 'excavacion-rescate':'考古抢救性发掘',
+  'delimitacion de areas restriccion ambiemtal':'环境限制区域的划定', 'delimitacion de areas restriccion ambiental':'环境限制区域的划定',
+  'manejo de residuos solidos':'固体废弃物管理', 'delimitacion de arboles de sombra':'保留树木保护范围划定',
+  'rescate brinzales y latizales':'幼树及幼龄木移植保护', 'operacion de vivero':'苗圃运营', 'chipeado':'树枝粉碎',
+  'apilado de residuos vegetales':'植物残体集中堆放', 'aprovechamiento forestal':'林木采伐及利用',
+  'transformacion de madera':'木材加工利用', 'destoconado':'树桩清除', 'rescate y reubicacion de fauna':'野生动物救护与迁移',
+  'ahuyamiento':'野生动物驱离', 'rescate de epifitas':'附生植物抢救', 'mantenimiento de epifitas':'附生植物养护',
+  'acompañamiento descapote':'清表作业监督', 'acompanamiento descapote':'清表作业监督',
+  // verificados contra el catálogo real en Supabase (actividad_es de especialidades_actividades)
+  'Inventario Forestal':'森林资源清查', 'Rescate Brizales y Latizales':'幼树及幼龄木移植保护', 'Ahuyentamiento':'野生动物驱离',
+  'Acompañamiento en destoconado':'树桩清除监督', 'Acompañamiento en chipeado':'树枝粉碎监督',
+  'Acompañamiento en descapote':'清表作业监督', 'Manejo de panales y colmenas':'蜂巢管理',
+  'Traslado, etiquetado de epifitas':'附生植物转移与标记', 'Reubicación de epifitas':'附生植物重新安置',
+  'Levantamiento actas de vecindad':'邻里调查记录编制', 'Inducciones Socioambientales':'社会环境培训',
+  'Gestión de cierre de actas de entorno y/o viales':'环境及道路记录结案管理', 'Monitoreo':'考古监测', 'Prospección':'考古勘探',
+  'Laboratorio':'考古实验室', 'Gestión Documental':'文档管理', 'Arqueología publica':'公共考古', 'Oficina':'办公室行政工作',
+  'Definición de Locaciones':'场地界定', 'Manejo de residuos liquidos':'液体废弃物管理', 'Manejo de sustancias quimicas':'化学品管理',
+  'Delimitación de áreas con restricción ambiental':'环境限制区域的划定', 'Capacitaciones':'培训',
+  'Actividades documentales':'文档整理工作', 'Poligonos para aprovechamiento forestal':'林木采伐范围划定',
+  'Verificación de datos inventario forestal':'森林资源清查数据核实', 'Procesamiento de datos de inventario forestal':'森林资源清查数据处理',
+  'Salidas cartográficas':'制图成果输出', 'Consolidación de datos':'数据整合',
+  'Consolidado de aprovechamiento forestal del día anterior':'前一日林木采伐汇总', 'Avances de cambios menores':'小幅变更进展',
+  'Material cartográfico para trabajo en campo':'现场作业地图资料', 'Retiro de cercos':'围栏拆除',
+  'Actividades Administrativas':'行政工作', 'Seguimiento de nidos':'巢穴监测', 'Identificación de nidos':'巢穴识别',
+  'Apoyo administrativo':'行政支持', 'Rocería':'割草作业', 'Señalización y Delimitación Material Descapote':'表土材料标识与划定',
+  'Humectación de Vías':'道路洒水降尘', 'Piloto con accesorios de triturado de raíces':'根系粉碎附件试运行',
+  'Atención a comentarios Informe mensual correspondiente a Mayo':'五月月度报告意见回复',
+};
+function stripAccents(s:string):string{ return s.normalize('NFD').replace(/[̀-ͯ]/g,''); }
+function normKey(s:string):string{ return stripAccents((s||'').trim().toLowerCase()); }
+function buildNormMap(raw:Record<string,string>):Map<string,string>{
+  const m=new Map<string,string>();
+  Object.entries(raw).forEach(([k,v])=>m.set(normKey(k),v));
+  return m;
+}
+const ZH_CARGOS_MAP=buildNormMap(ZH_CARGOS_RAW);
+const ZH_ACTIVIDADES_MAP=buildNormMap(ZH_ACTIVIDADES_RAW);
+function zhCargo(cargo:string):string{ return ZH_CARGOS_MAP.get(normKey(cargo))||''; }
+function zhActividad(act:string):string{ return ZH_ACTIVIDADES_MAP.get(normKey(act))||''; }
+
+// Construye una hoja del "Reporte personal diario" (ES/中文) para UNA fecha, a partir de las
+// actividades_programadas/personal_asignado ya filtradas a esa fecha. Compartida por el botón
+// de un solo día y por el export por rango (una hoja por fecha en el mismo libro), para no
+// duplicar la lógica de pivote/fórmulas/merges.
+function buildReporteDiarioSheet(
+  acts:Record<string,unknown>[],
+  pa:Record<string,unknown>[],
+  persMap:Record<string,{nombre:string;cargo_es:string}>,
+  catalogs:Catalogs,
+):XLSX.WorkSheet{
+  const numeroPorActividad=new Map<string,number>();
+  let siguienteNumero=1;
+  const camposUsados=new Set<string>();
+  const supervisorLiderIds=new Set<string>();
+
+  const filas=acts.map(a=>{
+    const actId=a.actividad_id as string;
+    if(!numeroPorActividad.has(actId)) numeroPorActividad.set(actId,siguienteNumero++);
+    const actRow=catalogs.especialidades_actividades.find(e=>e.id===actId);
+    const areaRow=catalogs.areas.find(ar=>ar.id===a.area_id as string);
+    const areasAdic=((a.areas_adicionales as string[])||[]).map(id=>catalogs.areas.find(ar=>ar.id===id)?.area_es||id);
+    const ubicacion=areasAdic.length?`${areaRow?.area_es||''}-${areasAdic.join(',')}`:(areaRow?.area_es||'');
+    const liderRow=catalogs.lideres.find(l=>l.id===a.lider_id as string);
+    if(liderRow) supervisorLiderIds.add(liderRow.id);
+    const persAct=pa.filter(p=>p.actividad_programada_id===a.id as string);
+    const counts:Record<string,number>={};
+    persAct.forEach(p=>{
+      const cargo=persMap[p.personal_id as string]?.cargo_es||'';
+      if(!cargo) return;
+      camposUsados.add(cargo);
+      counts[cargo]=(counts[cargo]||0)+1;
+    });
+    return{numero:numeroPorActividad.get(actId)!,actividad_es:actRow?.actividad_es||'',ubicacion,liderNombre:liderRow?.nombre||'',liderCargo:liderRow?.cargo_es||'',counts};
+  });
+
+  const CAMPO_ORDEN=['Ayudante de Obra','Motosierrista','Guadañador','Medico Veterinario'];
+  const conocidos=CAMPO_ORDEN.filter(c=>camposUsados.has(c));
+  const resto=[...camposUsados].filter(c=>!CAMPO_ORDEN.includes(c)).sort((a,b)=>a.localeCompare(b));
+  const columnasCampo=conocidos.concat(resto).length?conocidos.concat(resto):['Personal'];
+
+  const colTotal=5+columnasCampo.length; // 0-based: A0 B1 C2 D3 E4 F5..
+  const colUltimoCampo=colTotal-1;
+  const colLetra=(i:number)=>XLSX.utils.encode_col(i);
+
+  const aoa:unknown[][]=[];
+  aoa.push(['','活动','','位置','主管',...columnasCampo.map(c=>zhCargo(c)),'']);
+  aoa.push(['','  Actividad','','ubicacion','supervisor',...columnasCampo,'total']);
+  filas.forEach(f=>{
+    const actZh=zhActividad(f.actividad_es);
+    const cargoZh=zhCargo(f.liderCargo);
+    const supervisorTxt=f.liderNombre?`${f.liderNombre}\n${f.liderCargo}${cargoZh?('/'+cargoZh):''}`:'';
+    aoa.push([f.numero,f.actividad_es,actZh,f.ubicacion,supervisorTxt,...columnasCampo.map(c=>f.counts[c]||''),'']);
+  });
+  aoa.push([]); // fila de gran total (se completa abajo con fórmula)
+
+  const lideresResumen=(catalogs.lideres||[]).filter(l=>l.activo!==false&&!supervisorLiderIds.has(l.id));
+  const ordenCargos:string[]=[];
+  const porCargo:Record<string,{nombre:string}[]>={};
+  lideresResumen.forEach(l=>{
+    const k=l.cargo_es||'—';
+    if(!porCargo[k]){porCargo[k]=[];ordenCargos.push(k);}
+    porCargo[k].push({nombre:l.nombre});
+  });
+  ordenCargos.forEach(cargo=>{
+    const grupo=porCargo[cargo];
+    const zh=zhCargo(cargo);
+    aoa.push(['',`${cargo}${zh?('\n'+zh):''}`,grupo.length===1?grupo[0].nombre:'',grupo.length]);
+  });
+
+  const ws=XLSX.utils.aoa_to_sheet(aoa);
+  ws['!merges']=[{s:{r:0,c:1},e:{r:0,c:2}}];
+  ws['!cols']=[{wch:6},{wch:46},{wch:20},{wch:18},{wch:18},...columnasCampo.map(()=>({wch:8})),{wch:8}];
+
+  const primeraFilaDatos=2; // índice 0-based (fila 3 en Excel)
+  const ultimaFilaDatos=primeraFilaDatos+filas.length-1;
+  filas.forEach((f,i)=>{
+    const r=primeraFilaDatos+i;
+    const valor=columnasCampo.reduce((s,c)=>s+(f.counts[c]||0),0);
+    ws[XLSX.utils.encode_cell({r,c:colTotal})]={t:'n',v:valor,f:`SUM(${colLetra(5)}${r+1}:${colLetra(colUltimoCampo)}${r+1})`};
+  });
+  const filaTotal=ultimaFilaDatos+1; // 0-based
+  const excelFilaIni=primeraFilaDatos+1, excelFilaFin=ultimaFilaDatos+1;
+  const totalValor=filas.reduce((s,f)=>s+columnasCampo.reduce((s2,c)=>s2+(f.counts[c]||0),0),0)+filas.filter(f=>f.liderNombre).length;
+  ws[XLSX.utils.encode_cell({r:filaTotal,c:colTotal})]={t:'n',v:totalValor,
+    f:`SUM(${colLetra(colTotal)}${excelFilaIni}:${colLetra(colTotal)}${excelFilaFin})+COUNTIF(E${excelFilaIni}:E${excelFilaFin},"*")`};
+
+  return ws;
+}
+
 function uniqueEsp(rows:EspAct[]):EspAct[] {
   const s = new Set<string>();
   return rows.filter(r=>{ const k=(r.especialidad_es||'').toLowerCase(); if(s.has(k))return false; s.add(k); return true; });
@@ -569,6 +720,7 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false}:{
   const[saving,setSaving]=useState(false);
   const[progId,setProgId]=useState<string|null>(null);
   const[loadedUpdatedAt,setLoadedUpdatedAt]=useState<string|null>(null);
+  const[diarioLoading,setDiarioLoading]=useState(false);
 
   // Export por rango
   const[showRange,setShowRange]=useState(false);
@@ -854,28 +1006,88 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false}:{
     finally{ setSaving(false); }
   }
 
-  function exportarExcel(){
+  // Reporte personal diario (bilingüe ES/中文), consolidado de TODO el equipo para la fecha
+  // seleccionada — no solo lo que el usuario actual tiene cargado en pantalla. Sigue el mismo
+  // esquema del archivo Notas/Reporte personal diario.xlsx (ver buildReporteDiarioSheet arriba).
+  async function exportarExcel(){
     if(!catalogs) return;
-    const rows:Record<string,unknown>[]=[];
-    actividades.forEach((a,idx)=>{
-      const espRow=catalogs.especialidades_actividades.find(e=>e.id===a.especialidad_id);
-      const actRow=catalogs.especialidades_actividades.find(e=>e.id===a.actividad_id);
-      const areaRow=catalogs.areas.find(ar=>ar.id===a.area_id);
-      const liderRow=catalogs.lideres.find(l=>l.id===a.lider_id);
-      const areasAd=(a.areas_adicionales||[]).map(id=>catalogs.areas.find(ar=>ar.id===id)?.area_es||id).join(", ");
-      const maqNombres=(a.maquinaria_ids||[]).map(id=>{const mq=maquinaria.find(x=>x.id===id);return mq?(mq.nombre||`${mq.item_id} (${mq.tipo})`):id;}).join(", ");
-      if(!a.personal.length){
-        rows.push({"N°Act":idx+1,Fecha:fecha,Especialidad:espRow?.especialidad_es||"",Actividad:actRow?.actividad_es||"","Area principal":areaRow?.area_es||"","Areas adicionales":areasAd,Lider:liderRow?.nombre||"",Maquinaria:maqNombres,Nombre:"",Documento:"",Cargo:""});
-      } else {
-        a.personal.forEach(ps=>{
-          const pers=catalogs.personal.find(p=>p.id===ps.personal_id);
-          rows.push({"N°Act":idx+1,Fecha:fecha,Especialidad:espRow?.especialidad_es||"",Actividad:actRow?.actividad_es||"","Area principal":areaRow?.area_es||"","Areas adicionales":areasAd,Lider:liderRow?.nombre||"",Maquinaria:maqNombres,Nombre:pers?.nombre||ps.documento_personal,Documento:pers?.documento||ps.documento_personal,Cargo:pers?.cargo_es||""});
-        });
+    setDiarioLoading(true);
+    try{
+      const{data:progs}=await supabase.from('programaciones').select('id').eq('fecha',fecha);
+      if(!progs?.length){ showToast('info','Sin planeaciones para esta fecha'); return; }
+      const progIds=(progs as{id:string}[]).map(p=>p.id);
+      const{data:actsRaw}=await supabase.from('actividades_programadas').select('*').in('programacion_id',progIds);
+      if(!actsRaw?.length){ showToast('info','Sin actividades para esta fecha'); return; }
+      const acts=actsRaw as Record<string,unknown>[];
+      const actProgIds=acts.map(a=>a.id as string);
+      const{data:paRaw}=await supabase.from('personal_asignado').select('*').in('actividad_programada_id',actProgIds);
+      const pa=(paRaw||[]) as Record<string,unknown>[];
+      const persIds=[...new Set(pa.map(p=>p.personal_id as string))];
+      let persMap:Record<string,{nombre:string;cargo_es:string}>={};
+      if(persIds.length){
+        const{data:pData}=await supabase.from('personal').select('id,nombre,cargo_es').in('id',persIds);
+        (pData||[]).forEach((p:Record<string,unknown>)=>{persMap[p.id as string]={nombre:p.nombre as string,cargo_es:p.cargo_es as string};});
       }
-    });
-    const wb=XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(rows),"Planeacion");
-    XLSX.writeFile(wb,"Planeacion_"+fecha+".xlsx");
+
+      const ws=buildReporteDiarioSheet(acts,pa,persMap,catalogs);
+      const wb=XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb,ws,'Reporte');
+      XLSX.writeFile(wb,`Reporte_personal_diario_${fecha}.xlsx`);
+      showToast('ok','Excel descargado');
+    } catch(e:unknown){ showToast('err',(e as Error)?.message||'Error generando el reporte'); }
+    finally{ setDiarioLoading(false); }
+  }
+
+  // Mismo reporte bilingüe ES/中文, pero para el rango de fechas elegido en "Exportar por
+  // rango": una hoja por fecha (con datos) dentro del mismo libro, en vez de una fila plana
+  // por actividad — para que se pueda revisar/imprimir día por día igual que el reporte diario.
+  async function exportRangeReporteDiario(){
+    if(!catalogs) return;
+    setRangeLoading(true);
+    try{
+      let qP=supabase.from('programaciones').select('*').gte('fecha',rangeIni).lte('fecha',rangeFin);
+      if(rangeEsps.length) qP=qP.in('especialidad_id',rangeEsps);
+      const{data:progsRaw}=await qP;
+      if(!progsRaw?.length){ showToast('info','Sin planeaciones en ese rango'); return; }
+      const progs=progsRaw as Record<string,unknown>[];
+      const progIds=progs.map(p=>p.id as string);
+      const{data:actsRaw}=await supabase.from('actividades_programadas').select('*').in('programacion_id',progIds);
+      if(!actsRaw?.length){ showToast('info','Sin actividades en ese rango'); return; }
+      const acts=actsRaw as Record<string,unknown>[];
+      const actIds=acts.map(a=>a.id as string);
+      const{data:paRaw}=await supabase.from('personal_asignado').select('*').in('actividad_programada_id',actIds);
+      const pa=(paRaw||[]) as Record<string,unknown>[];
+      const persIds=[...new Set(pa.map(p=>p.personal_id as string))];
+      let persMap:Record<string,{nombre:string;cargo_es:string}>={};
+      if(persIds.length){
+        const{data:pData}=await supabase.from('personal').select('id,nombre,cargo_es').in('id',persIds);
+        (pData||[]).forEach((p:Record<string,unknown>)=>{persMap[p.id as string]={nombre:p.nombre as string,cargo_es:p.cargo_es as string};});
+      }
+
+      const progIdsPorFecha=new Map<string,string[]>();
+      progs.forEach(p=>{
+        const f=p.fecha as string;
+        const arr=progIdsPorFecha.get(f)||[];
+        arr.push(p.id as string);
+        progIdsPorFecha.set(f,arr);
+      });
+
+      const wb=XLSX.utils.book_new();
+      [...progIdsPorFecha.keys()].sort().forEach(f=>{
+        const idsDia=new Set(progIdsPorFecha.get(f));
+        const actsDia=acts.filter(a=>idsDia.has(a.programacion_id as string));
+        if(!actsDia.length) return;
+        const actIdsDia=new Set(actsDia.map(a=>a.id as string));
+        const paDia=pa.filter(p=>actIdsDia.has(p.actividad_programada_id as string));
+        const ws=buildReporteDiarioSheet(actsDia,paDia,persMap,catalogs);
+        XLSX.utils.book_append_sheet(wb,ws,f.slice(0,31));
+      });
+      if(!wb.SheetNames.length){ showToast('info','Sin actividades en ese rango'); return; }
+
+      XLSX.writeFile(wb,`Reporte_personal_diario_${rangeIni}_${rangeFin}.xlsx`);
+      showToast('ok','Excel descargado');
+    } catch(e:unknown){ showToast('err',(e as Error)?.message||'Error generando el reporte'); }
+    finally{ setRangeLoading(false); }
   }
 
   async function imprimirPlan(){
@@ -924,7 +1136,7 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false}:{
           {estado==='nuevo'&&<span className="badge bg-slate-200 text-slate-700">Nuevo</span>}
           {estado==='borrador'&&<span className="badge-borrador">Borrador</span>}
           {estado==='enviado'&&<span className="badge-enviado">Enviado</span>}
-          <button className="btn-secondary text-xs" onClick={exportarExcel}>📥 Excel día</button>
+          <button className="btn-secondary text-xs" disabled={diarioLoading} onClick={exportarExcel}>{diarioLoading?'Cargando…':'📥 Excel día'}</button>
           <button className="btn-secondary text-xs" onClick={imprimirPlan}>🖨️ PDF día</button>
           <button className="btn-secondary text-xs" onClick={()=>setShowRange(v=>!v)}>📅 Exportar por rango</button>
         </div>
@@ -951,6 +1163,7 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false}:{
           </div>
           <div className="flex gap-2 flex-wrap">
             <button className="btn-primary text-xs" disabled={rangeLoading} onClick={exportRangeExcel}>{rangeLoading?'Cargando…':'📥 Excel por rango'}</button>
+            <button className="btn-primary text-xs" disabled={rangeLoading} onClick={exportRangeReporteDiario}>{rangeLoading?'Cargando…':'📥 Reporte diario ES/中文 por rango'}</button>
             <button className="btn-secondary text-xs" disabled={rangeLoading} onClick={exportRangePDF}>{rangeLoading?'Cargando…':'🖨️ PDF por rango'}</button>
           </div>
         </div>
