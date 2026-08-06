@@ -8,7 +8,7 @@ import * as XLSX from 'xlsx';
 import ExcelJS from 'exceljs';
 
 // ── TIPOS ─────────────────────────────────────────────────────────
-type AppView = 'home'|'planear'|'reporte'|'aprobacion'|'solicitudes'|'dashboard'|'informes'|'catalogos'|'maquinaria'|'config_act'|'usuarios';
+type AppView = 'home'|'planear'|'asistencia'|'reporte'|'aprobacion'|'solicitudes'|'dashboard'|'informes'|'catalogos'|'maquinaria'|'config_act'|'usuarios';
 
 interface EspAct  { id:string; especialidad_es:string; especialidad_en:string; actividad_es:string; actividad_en:string; activo?:boolean; }
 interface Area     { id:string; area_es:string; area_en:string; activo?:boolean; }
@@ -22,7 +22,17 @@ interface Catalogs { especialidades_actividades:EspAct[]; areas:Area[]; lideres:
 interface Notif    { id:string; titulo:string; mensaje:string; leida:boolean; created_at:string; }
 interface SuspItem { uid:string; tipo_susp:string; otro_desc:string; hora_inicio:string; hora_fin:string; descripcion:string; }
 interface SuspActividad { uid:string; actividad_id:string; tipo:string; otro_desc:string; parcial:boolean; hora_inicio:string; hora_fin:string; observacion:string; }
-interface AsistItem{ personal_id:string; documento_personal:string; nombre:string; cargo_es:string; asistio:boolean; motivo_ausencia:string; ausencia_parcial:boolean; hora_ausencia_ini:string; hora_ausencia_fin:string; jornada_parcial:boolean; hora_jornada_ini:string; hora_jornada_fin:string; es_adicional?:boolean; }
+interface AsistItem{ personal_id:string; documento_personal:string; nombre:string; cargo_es:string; asistio:boolean; motivo_ausencia:string; ausencia_parcial:boolean; hora_ausencia_ini:string; hora_ausencia_fin:string; jornada_parcial:boolean; hora_jornada_ini:string; hora_jornada_fin:string; es_adicional?:boolean; asistencia_real_id?:string; actividad_es?:string; cambioActividad?:boolean; novedad?:string; }
+interface AsistPersonaForm {
+  personal_id:string; documento_personal:string; nombre:string; cargo_es:string;
+  actividad_original_id:string; actividad_real_id:string;
+  asistio:boolean; conJustificacion:boolean; motivo_ausencia:string; novedad:string;
+  asistencia_real_id?:string; es_lider?:boolean;
+}
+interface AsistActividadGrupo {
+  actividad_programada_id:string; especialidad_id:string; actividad_id:string; actividad_es:string;
+  area_es:string; lider_nombre:string; lider_cargo:string; personas:AsistPersonaForm[];
+}
 interface AreaRep  { uid:string; area_id:string; cantidad:string; map_points?:MapPoint[]; }
 interface ActRep   { uid:string; actividad_id:string; areas:AreaRep[]; descripcion_cualitativa:string; observacion_es:string; items_seleccionados:string[]; }
 interface ActAdicCat { id:string; nombre:string; veces_usada:number; }
@@ -56,7 +66,7 @@ const ZH_CARGOS_RAW:Record<string,string> = {
   'Ingeniero Forestal':'林业负责人', 'Profesional Abiótico':'非生物专家负责人', 'Especialista Social':'社区管理负责人',
   'Asistente Socioambiental':'社会环境助理',
   // verificados contra el catálogo real en Supabase (cargo_es de personal/lideres)
-  'Ingeniera Forestal':'林业工程师', 'Bióloga':'生物专家', 'Inspector SST':'安全监督员', 'Lider de Calidad':'质量负责人',
+  'Ingeniera Forestal':'林业工程师', 'Bióloga':'生物专家', 'Biologos':'生物学家', 'Inspector SST':'安全监督员', 'Lider de Calidad':'质量负责人',
   'Profesional SIG':'GIS专业人员', 'Profesional de Arqueologia':'考古专业人员', 'Residente SST':'安全常驻工程师',
   'Oficial de Obra':'工长', 'Coordinador Ambiental':'环境协调员', 'Asistente de Recursos Humanos':'人力资源助理',
   'Jefe de Obra':'工程负责人', 'Topografo':'测量员', 'Asistente Administrativa - SST':'安全行政助理',
@@ -102,10 +112,34 @@ function buildNormMap(raw:Record<string,string>):Map<string,string>{
   Object.entries(raw).forEach(([k,v])=>m.set(normKey(k),v));
   return m;
 }
+// Especialidades (7 conocidas hoy) para el encabezado bilingüe del "Reporte personal diario".
+const ZH_ESPECIALIDADES_RAW:Record<string,string> = {
+  'Ambiental':'环境', 'Arqueología':'考古', 'Arqueologia':'考古', 'Epifitas':'附生植物',
+  'Fauna':'野生动物', 'Forestal':'林业', 'SIG':'地理信息系统', 'Social':'社会事务',
+};
 const ZH_CARGOS_MAP=buildNormMap(ZH_CARGOS_RAW);
 const ZH_ACTIVIDADES_MAP=buildNormMap(ZH_ACTIVIDADES_RAW);
+const ZH_ESPECIALIDADES_MAP=buildNormMap(ZH_ESPECIALIDADES_RAW);
 function zhCargo(cargo:string):string{ return ZH_CARGOS_MAP.get(normKey(cargo))||''; }
 function zhActividad(act:string):string{ return ZH_ACTIVIDADES_MAP.get(normKey(act))||''; }
+function zhEspecialidad(esp:string):string{ return ZH_ESPECIALIDADES_MAP.get(normKey(esp))||''; }
+
+// Columna LIDER del "Reporte personal diario": organización FIJA (un responsable por
+// especialidad, no cambia con la planeación del día a día) — texto exacto de
+// Notas/Reporte personal diario 01.xlsx. Quién lideró/asistió a cada actividad puntual ese día
+// va aparte, en la columna Supervisor (ver buildAsistMatrizFilas).
+const ESPECIALIDAD_LIDER_ESTATICO:Record<string,string> = {
+  'ambiental':'JULIO ERNESTO SALAMANCA BASTIDAS / PROFESIONAL AMBIENTAL / 环境工程师',
+  'arqueologia':'LUIS CARLOS ALVAREZ OCHOA / PROFESIONAL DE ARQUEOLOGIA / 考古专业人员',
+  'epifitas':'JOYCI MARY RODRIGUEZ ORELLANO / LIDER DE BIOLOGOS / 生物专家负责人',
+  'fauna':'JOYCI MARY RODRIGUEZ ORELLANO / LIDER DE BIOLOGOS / 生物专家负责人',
+  'forestal':'LEIDY KATERINE ARIAS ARANZALES / INGENIERA FORESTAL / 林业工程师',
+  'sig':'CAMILA ANDREA RODRIGUEZ BALLEN / PROFESIONAL SIG / 专业人员',
+  'social':'JERALDINE VESGA BORJA / ESPECIALISTA SOCIAL / 社会事务专员',
+};
+function liderEstaticoEspecialidad(especialidad_es:string):string{
+  return ESPECIALIDAD_LIDER_ESTATICO[normKey(especialidad_es)]||'';
+}
 
 // No se muestran en el resumen inferior de líderes sin actividad asignada ese día.
 const CARGO_EXCLUIR_RESUMEN=new Set([
@@ -118,6 +152,32 @@ const CARGO_EXCLUIR_RESUMEN=new Set([
 // papel/Excel. Cualquier otro cargo asignado a una actividad no se cuenta en esta matriz.
 const CAMPO_FIJO=['Ayudante de Obra','Motosierrista','Guadañador','Medico Veterinario'];
 const CAMPO_FIJO_KEYS=CAMPO_FIJO.map(normKey);
+
+// Matriz del "Reporte de distribución diaria del personal" (Asistencia → Excel/PDF día),
+// igual al formato de Notas/Reporte personal diario 01.xlsx: una columna por cargo (orden fijo).
+// "Supervisor" NO va aquí — es su propia columna con el nombre del líder que lideró/asistió esa
+// actividad puntual ese día (no un conteo), justo antes de estos 15 cargos numéricos.
+const MATRIZ_ASISTENCIA_CARGOS=[
+  'Ayudante de Obra','Ingeniero Forestal','Técnico Forestal','Motosierrista','Guadañador',
+  'Lider de Biologos','Biologos','Medico Veterinario','Profesional ambiental','Inspector Ambiental',
+  'Profesional de Arqueología','Inspector de arqueología','Especialista Social','Asistente Socioambiental','Profesional SIG',
+];
+// Normaliza género/plural de una palabra para que "Bióloga"/"Biólogo"/"Biologos", o "Ingeniera
+// Forestal"/"Ingeniero Forestal", etc. caigan en la misma columna sin mantener una lista manual de
+// variantes (cualquier cargo -o/-a, -or/-ora o plural -os/-as se agrupa automáticamente). Se excluyen
+// las palabras terminadas en "-ista" (especialista, motosierrista) porque son invariables.
+function degenderWord(w:string):string{
+  if(w.endsWith('ista')) return w;
+  if(w.endsWith('ores')||w.endsWith('oras')) return w.slice(0,-4)+'or';
+  if(w.endsWith('ora')) return w.slice(0,-3)+'or';
+  if((w.endsWith('os')||w.endsWith('as'))&&w.length>4) return w.slice(0,-2)+'o';
+  if(w.endsWith('a')&&w.length>2) return w.slice(0,-1)+'o';
+  return w;
+}
+function matrizKey(cargo:string):string{
+  return normKey(cargo).split(' ').filter(Boolean).map(degenderWord).join(' ');
+}
+const MATRIZ_ASISTENCIA_KEYS=MATRIZ_ASISTENCIA_CARGOS.map(matrizKey);
 
 const THIN_BORDER:Partial<ExcelJS.Borders> = {
   top:{style:'thin'}, left:{style:'thin'}, bottom:{style:'thin'}, right:{style:'thin'},
@@ -206,6 +266,257 @@ function buildReporteDiarioSheet(
     row.getCell(2).alignment={wrapText:true,vertical:'top'};
   });
   if(ordenCargos.length) bordeRango(ws,footerFirstRow,1,ws.rowCount,4);
+}
+
+interface AsistMatrizFila {
+  especialidadDisplay:string; liderDisplay:string; actividad_es:string; ubicacion:string;
+  supervisorDisplay:string; counts:Record<string,string[]>; total:number;
+}
+
+// El total general de cada columna de cargo NO es la suma directa de lo que muestra cada fila:
+// una misma persona (ej. un líder que supervisa dos actividades el mismo día) puede aparecer en
+// varias filas y solo debe contar UNA vez en el total. Se deduplica por documento.
+function totalUnicoPorCargo(filas:AsistMatrizFila[], key:string):number{
+  const docs=new Set<string>();
+  filas.forEach(f=>(f.counts[key]||[]).forEach(doc=>docs.add(doc)));
+  return docs.size;
+}
+function totalUnicoGeneral(filas:AsistMatrizFila[]):number{
+  return MATRIZ_ASISTENCIA_KEYS.reduce((s,k)=>s+totalUnicoPorCargo(filas,k),0);
+}
+
+// Arma las filas del "Reporte de distribución diaria del personal" (Asistencia → día completo,
+// cross-usuario). La base es SIEMPRE el catálogo completo de especialidades_actividades (todas las
+// actividades activas, agrupadas por especialidad) — no solo lo planeado ese día — para que el
+// reporte muestre siempre el universo completo (hoy ~60 actividades / 7 especialidades) y crezca
+// solo si el catálogo crece. Por cada actividad de catálogo se busca si alguien la planeó ese día:
+// sin planeación → fila con supervisor/ubicación en blanco y conteos en 0; con una planeación →
+// sus datos reales; con varias (dos supervisores/grupos distintos el mismo día haciendo la MISMA
+// actividad) → se duplica la fila, una por cada supervisor, con su propio equipo y conteos. Solo
+// se cuenta personal con asistio=true. Compartida por el Excel y el PDF.
+function buildAsistMatrizFilas(
+  actsDia:Record<string,unknown>[],
+  asist:Record<string,unknown>[],
+  personalMap:Record<string,{nombre:string;cargo_es:string}>,
+  catalogs:Catalogs,
+):AsistMatrizFila[]{
+  const porActividadProgramada=new Map<string,Record<string,unknown>[]>();
+  asist.filter(a=>a.asistio).forEach(a=>{
+    const actId=a.actividad_id as string; if(!actId) return;
+    if(!porActividadProgramada.has(actId)) porActividadProgramada.set(actId,[]);
+    porActividadProgramada.get(actId)!.push(a);
+  });
+  const instanciasPorCatalogo=new Map<string,Record<string,unknown>[]>();
+  actsDia.forEach(a=>{
+    const catId=a.actividad_id as string;
+    if(!instanciasPorCatalogo.has(catId)) instanciasPorCatalogo.set(catId,[]);
+    instanciasPorCatalogo.get(catId)!.push(a);
+  });
+
+  const catalogo=(catalogs.especialidades_actividades||[]).filter(e=>e.activo!==false)
+    .slice().sort((a,b)=>a.especialidad_es.localeCompare(b.especialidad_es));
+  const filas:AsistMatrizFila[]=[];
+  catalogo.forEach(cat=>{
+    const zh=zhEspecialidad(cat.especialidad_es);
+    // LIDER y ESPECIALIDAD: organización FIJA por especialidad (ver ESPECIALIDAD_LIDER_ESTATICO),
+    // igual al documento de Notas — NO cambia con la planeación del día. Quién realmente lideró
+    // y asistió a CADA actividad puntual ese día va en la columna Supervisor, más abajo.
+    const especialidadDisplay=zh?`${cat.especialidad_es.toUpperCase()} / ${zh}`:cat.especialidad_es.toUpperCase();
+    const liderDisplay=liderEstaticoEspecialidad(cat.especialidad_es);
+    const instancias=instanciasPorCatalogo.get(cat.id)||[];
+    if(!instancias.length){
+      filas.push({especialidadDisplay,liderDisplay,actividad_es:cat.actividad_es,ubicacion:'',supervisorDisplay:'',counts:{},total:0});
+      return;
+    }
+    instancias.forEach(inst=>{
+      const areaRow=catalogs.areas.find(ar=>ar.id===inst.area_id as string);
+      const areasAdic=((inst.areas_adicionales as string[])||[]).map(id=>catalogs.areas.find(ar=>ar.id===id)?.area_es||id);
+      const ubicacion=areasAdic.length?`${areaRow?.area_es||''} + ${areasAdic.join(', ')}`:(areaRow?.area_es||'');
+      // Supervisor de ESTA actividad puntual: el líder real asignado ese día (puede ser distinto
+      // del líder fijo de la especialidad), mostrado como Nombre / Cargo / 中文 — no un conteo.
+      // Solo se muestra si ese líder efectivamente asistió; si no, la celda queda en blanco.
+      const liderInstancia=catalogs.lideres.find(l=>l.id===inst.lider_id as string);
+      const presentes=porActividadProgramada.get(inst.id as string)||[];
+      const liderAsistio=!!liderInstancia&&presentes.some(p=>p.documento_personal as string===liderInstancia.documento);
+      const liderInstZh=liderInstancia?zhCargo(liderInstancia.cargo_es):'';
+      const supervisorDisplay=liderAsistio&&liderInstancia
+        ?`${liderInstancia.nombre} / ${liderInstancia.cargo_es}${liderInstZh?(' / '+liderInstZh):''}`:'';
+      // El supervisor de esta actividad TAMBIÉN cuenta bajo su propio cargo (además de aparecer
+      // en la columna Supervisor con su nombre) — así el conteo por cargo de la fila queda
+      // completo. Lo que NO se duplica es el total general (ver totalUnicoPorCargo más abajo).
+      const counts:Record<string,string[]>={};
+      presentes.forEach(p=>{
+        // Los líderes no siempre tienen fila en `personal` (personal_id queda null) — se resuelve
+        // el cargo por documento contra el catálogo de líderes.
+        const cargo=personalMap[p.personal_id as string]?.cargo_es
+          ||catalogs.lideres.find(l=>l.documento===p.documento_personal as string)?.cargo_es||'';
+        const nk=matrizKey(cargo);
+        if(!MATRIZ_ASISTENCIA_KEYS.includes(nk)) return;
+        if(!counts[nk]) counts[nk]=[];
+        counts[nk].push(p.documento_personal as string);
+      });
+      const total=Object.values(counts).reduce((s,arr)=>s+arr.length,0);
+      filas.push({especialidadDisplay,liderDisplay,actividad_es:cat.actividad_es,ubicacion,supervisorDisplay,counts,total});
+    });
+  });
+  return filas;
+}
+
+const N_COLS_ASIST=5+MATRIZ_ASISTENCIA_CARGOS.length+1; // LIDER,ESPECIALIDAD,ACTIVIDAD,UBICACION,SUPERVISOR + 15 cargos + TOTAL
+
+const MED_BORDER:Partial<ExcelJS.Borders> = {
+  top:{style:'medium'}, left:{style:'medium'}, bottom:{style:'medium'}, right:{style:'medium'},
+};
+const CENTER_MID:Partial<ExcelJS.Alignment> = {horizontal:'center', vertical:'middle'};
+const CENTER_MID_WRAP:Partial<ExcelJS.Alignment> = {horizontal:'center', vertical:'middle', wrapText:true};
+
+// Replica el diseño EXACTO (anchos de columna, alto de fila, bordes, alineación, texto rotado en
+// los encabezados de cargo, celdas combinadas) leído directamente de
+// Notas/Reporte personal diario 01.xlsx — no un diseño propio. Columnas: LIDER, ESPECIALIDAD,
+// ACTIVIDAD, UBICACIÓN, SUPERVISOR, 15 cargos, Total (21 en total; la plantilla tiene una columna A
+// en blanco extra al inicio que aquí no se replica porque no aporta nada).
+function buildAsistenciaDiariaSheet(
+  wb:ExcelJS.Workbook, sheetName:string, filas:AsistMatrizFila[], fecha:string,
+  residente:string, coordinador:string,
+):void{
+  const ws=wb.addWorksheet(sheetName);
+  const COL_LIDER=1, COL_ESP=2, COL_ACT=3, COL_UBIC=4, COL_SUP=5, COL_CARGO_INI=6, COL_TOTAL=N_COLS_ASIST;
+  const W_LIDER=20.8, W_ESP=16.6, W_ACT=57.9, W_UBIC=26, W_SUP=26;
+  ws.columns=[
+    {width:W_LIDER},{width:W_ESP},{width:W_ACT},{width:W_UBIC},{width:W_SUP},
+    ...MATRIZ_ASISTENCIA_CARGOS.map(()=>({width:5.4})),
+    {width:11.2},
+  ];
+  // Estima cuántas líneas necesita un texto al ajustarse (wrap) dentro de una columna de cierto
+  // ancho, para darle a la fila el alto real que requiere (ubicación/supervisor suelen ser largos
+  // y quedaban cortados con un alto fijo).
+  function estimarLineas(valor:string, anchoCol:number):number{
+    if(!valor) return 1;
+    const charsPorLinea=Math.max(6,Math.round(anchoCol*1.8));
+    return Math.max(1,Math.ceil(valor.length/charsPorLinea));
+  }
+
+  ws.addRow([]).height=16.2;
+
+  const tituloRow=ws.addRow(['REPORTE DE DISTRIBUCIÓN DIARIA DEL PERSONAL / 每日人员分布报告']);
+  tituloRow.height=29.4;
+  ws.mergeCells(tituloRow.number,1,tituloRow.number,11);
+  ws.getCell(tituloRow.number,12).value='FECHA / 日期';
+  ws.mergeCells(tituloRow.number,12,tituloRow.number,17);
+  ws.getCell(tituloRow.number,18).value=fecha;
+  ws.mergeCells(tituloRow.number,18,tituloRow.number,21);
+  for(let c=1;c<=N_COLS_ASIST;c++){
+    const cell=ws.getCell(tituloRow.number,c);
+    cell.font={size:22}; cell.alignment=CENTER_MID_WRAP;
+  }
+  bordeExterior(ws,tituloRow.number,1,tituloRow.number,N_COLS_ASIST,'medium');
+  ws.getCell(tituloRow.number,12).border={...ws.getCell(tituloRow.number,12).border,left:{style:'thin'}};
+  ws.getCell(tituloRow.number,18).border={...ws.getCell(tituloRow.number,18).border,left:{style:'thin'}};
+
+  ws.addRow([]).height=16.2;
+
+  const zhRow=ws.addRow(['负责人','专业','工作内容','位置','主管',...MATRIZ_ASISTENCIA_CARGOS.map(c=>zhCargo(c)),'总计']);
+  zhRow.height=46.8;
+  const esRow=ws.addRow(['LIDER','ESPECIALIDAD','ACTIVIDAD','UBICACIÓN','SUPERVISOR',...MATRIZ_ASISTENCIA_CARGOS,'Total']);
+  esRow.height=93;
+  [zhRow,esRow].forEach(row=>{
+    for(let c=1;c<=N_COLS_ASIST;c++){
+      // Solo los 15 cargos numéricos (columnas angostas) rotan el texto — Supervisor es texto
+      // largo (nombre/cargo) y necesita quedar horizontal como Líder/Especialidad.
+      const esCargoNumerico=c>=COL_CARGO_INI&&c<COL_TOTAL;
+      const cell=ws.getCell(row.number,c);
+      cell.font={size:esCargoNumerico?10:12};
+      cell.alignment=esCargoNumerico
+        ?{horizontal:'center',vertical:'middle',wrapText:true,textRotation:90}
+        :CENTER_MID_WRAP;
+    }
+  });
+  bordeRango(ws,zhRow.number,1,esRow.number,N_COLS_ASIST);
+  bordeExterior(ws,zhRow.number,1,esRow.number,N_COLS_ASIST,'medium');
+  for(let c=1;c<=N_COLS_ASIST;c++) ws.getCell(esRow.number,c).border={...ws.getCell(esRow.number,c).border,bottom:{style:'medium'}};
+
+  const firstDataRow=ws.rowCount+1;
+  filas.forEach(f=>{
+    const row=ws.addRow([
+      f.liderDisplay, f.especialidadDisplay, f.actividad_es, f.ubicacion, f.supervisorDisplay,
+      ...MATRIZ_ASISTENCIA_KEYS.map(k=>f.counts[k]?.length||''), f.total,
+    ]);
+    const lineas=Math.max(
+      estimarLineas(f.ubicacion,W_UBIC), estimarLineas(f.supervisorDisplay,W_SUP),
+      estimarLineas(f.liderDisplay,W_LIDER), estimarLineas(f.especialidadDisplay,W_ESP), 1,
+    );
+    row.height=Math.max(24.6,lineas*15);
+    for(let c=1;c<=N_COLS_ASIST;c++){
+      const cell=ws.getCell(row.number,c);
+      cell.alignment=c===COL_ACT?{vertical:'middle'}:CENTER_MID_WRAP;
+    }
+  });
+  const lastDataRow=ws.rowCount;
+  bordeRango(ws,firstDataRow,1,lastDataRow,N_COLS_ASIST);
+  bordeExterior(ws,firstDataRow,1,lastDataRow,N_COLS_ASIST,'medium');
+
+  // Combina verticalmente celdas que se repiten en filas consecutivas, para que se vea como una
+  // sola celda (igual que el reporte en papel): líder/especialidad se repiten en TODA la
+  // especialidad (organización fija); actividad (y ubicación, si además coincide) se repiten
+  // solo cuando dos o más supervisores hacen la MISMA actividad el mismo día — así queda
+  // visualmente claro que esas filas son una sola actividad con varios equipos/supervisores.
+  // Nunca se fusionan celdas vacías.
+  function mergeConsecutivos(col:number, keyEn:(i:number)=>string, esVacio?:(i:number)=>boolean){
+    let inicio=0;
+    for(let i=0;i<filas.length;i++){
+      const esUltima=i===filas.length-1;
+      const cambia=esUltima||keyEn(i)!==keyEn(i+1);
+      if(cambia){
+        const vacia=esVacio?esVacio(i):!keyEn(i);
+        if(i>inicio&&!vacia) ws.mergeCells(firstDataRow+inicio,col,firstDataRow+i,col);
+        inicio=i+1;
+      }
+    }
+  }
+  mergeConsecutivos(COL_LIDER,i=>filas[i].liderDisplay);
+  mergeConsecutivos(COL_ESP,i=>filas[i].especialidadDisplay);
+  mergeConsecutivos(COL_ACT,i=>filas[i].actividad_es);
+  mergeConsecutivos(COL_UBIC,i=>`${filas[i].actividad_es}||${filas[i].ubicacion}`,i=>!filas[i].ubicacion);
+
+  if(filas.length){
+    // Deduplicado por persona: alguien (ej. un líder que supervisa dos actividades) no debe
+    // contar dos veces en el total general solo por aparecer en varias filas.
+    const totalGeneral=totalUnicoGeneral(filas);
+    const totalRowNum=ws.rowCount+1;
+    ws.addRow([]);
+    ws.mergeCells(totalRowNum,COL_CARGO_INI+10,totalRowNum,COL_CARGO_INI+14); // últimos 5 cargos: "Total"
+    ws.getCell(totalRowNum,COL_CARGO_INI+10).value='Total';
+    ws.getCell(totalRowNum,COL_TOTAL).value=totalGeneral;
+    for(let c=1;c<=N_COLS_ASIST;c++){
+      const cell=ws.getCell(totalRowNum,c);
+      cell.font={bold:c===COL_TOTAL,size:c===COL_TOTAL?16:12};
+      cell.alignment=CENTER_MID;
+    }
+    bordeExterior(ws,totalRowNum,1,totalRowNum,N_COLS_ASIST,'medium');
+  }
+
+  ws.addRow([]);
+  const resRowNum=ws.rowCount+1;
+  ws.addRow(['RESIDENTE AMBIENTAL\n环境驻场工程师','',residente]);
+  ws.mergeCells(resRowNum,COL_LIDER,resRowNum,COL_ESP);
+  const coordRowNum=ws.rowCount+1;
+  ws.addRow(['COORDINADOR AMBIENTAL\n环境协调员','',coordinador]);
+  ws.mergeCells(coordRowNum,COL_LIDER,coordRowNum,COL_ESP);
+  [resRowNum,coordRowNum].forEach(r=>{
+    for(let c=1;c<=3;c++) ws.getCell(r,c).alignment=CENTER_MID_WRAP;
+    bordeExterior(ws,r,1,r,3,'medium');
+  });
+}
+
+function bordeExterior(ws:ExcelJS.Worksheet,r1:number,c1:number,r2:number,c2:number,style:ExcelJS.BorderStyle){
+  for(let c=c1;c<=c2;c++){
+    ws.getCell(r1,c).border={...ws.getCell(r1,c).border,top:{style}};
+    ws.getCell(r2,c).border={...ws.getCell(r2,c).border,bottom:{style}};
+  }
+  for(let r=r1;r<=r2;r++){
+    ws.getCell(r,c1).border={...ws.getCell(r,c1).border,left:{style}};
+    ws.getCell(r,c2).border={...ws.getCell(r,c2).border,right:{style}};
+  }
 }
 
 async function descargarWorkbook(wb:ExcelJS.Workbook, filename:string){
@@ -310,11 +621,6 @@ function horasLost(ss:SuspItem[]):number {
     return a+Math.max(0,(fh+fm/60)-(ih+im/60));
   },0);
 }
-function calcHoras(ini:string,fin:string):number{
-  const[h1,m1]=ini.split(':').map(Number);
-  const[h2,m2]=fin.split(':').map(Number);
-  return Math.max(0,(h2*60+m2-h1*60-m1)/60);
-}
 function emptyAct():ActForm {
   return { uid:gid(), especialidad_id:'', actividad_id:'', area_id:'', areas_adicionales:[], lider_id:'', maquinaria_ids:[], rendimiento_esperado:'', observacion_es:'', observacion_en:'', personal:[] };
 }
@@ -401,6 +707,7 @@ export default function App() {
   const canEdit=['admin','lider','tecnico'].includes(u.rol);
   const canPlanear=['admin','lider','tecnico','gerencia','cliente'].includes(u.rol);
   const canReporte=['admin','lider','tecnico','gerencia'].includes(u.rol);
+  const canAsistencia=['admin','lider','tecnico','gerencia'].includes(u.rol);
   const canApprove=['admin','lider'].includes(u.rol);
   const canViewReports=['admin','lider','tecnico','gerencia'].includes(u.rol);
   const canViewDashboard=['admin','lider','tecnico','gerencia','visualizador'].includes(u.rol);
@@ -418,7 +725,8 @@ export default function App() {
       <main className="flex-1 p-3 sm:p-5 max-w-7xl mx-auto w-full">
         {view==='home'       &&<HomeScreen user={u} setView={cambiarVista} notifs={notifs}/>}
         {view==='planear'    &&canPlanear&&<PlaneacionModule user={u} catalogs={catalogs} maquinaria={maquinaria} showToast={showToast} readOnly={u.rol==='cliente'}/>}
-        {view==='reporte'    &&canReporte&&<ReporteModule user={u} catalogs={catalogs} maquinaria={maquinaria} configActs={configActs} showToast={showToast}/>}
+        {view==='asistencia' &&canAsistencia&&<AsistenciaModule user={u} catalogs={catalogs} showToast={showToast} setView={cambiarVista}/>}
+        {view==='reporte'    &&canReporte&&<ReporteModule user={u} catalogs={catalogs} maquinaria={maquinaria} configActs={configActs} showToast={showToast} setView={cambiarVista}/>}
         {view==='aprobacion' &&canApprove&&<AprobacionModule user={u} catalogs={catalogs} configActs={configActs} showToast={showToast} onRefreshNotifs={()=>loadNotifs(u.id)}/>}
         {view==='solicitudes'&&canApprove&&<SolicitudesModule user={u} catalogs={catalogs} showToast={showToast}/>}
         {view==='dashboard'  &&canViewDashboard&&<DashboardModule catalogs={catalogs} configActs={configActs} showToast={showToast}/>}
@@ -443,6 +751,7 @@ function Header({user,onLogout,setView,currentView,notifs,onReadNotifs}:{
   const tabs=[
     {key:'home'      as AppView,label:'Inicio',     labelEn:'Home',       show:true},
     {key:'planear'   as AppView,label:'Planear',    labelEn:'Planning',   show:['admin','lider','tecnico','gerencia','cliente'].includes(user.rol)},
+    {key:'asistencia'as AppView,label:'Asistencia', labelEn:'Attendance', show:['admin','lider','tecnico','gerencia'].includes(user.rol)},
     {key:'reporte'   as AppView,label:'Reporte',    labelEn:'Report',     show:['admin','lider','tecnico','gerencia'].includes(user.rol)},
     {key:'aprobacion'as AppView,label:'Aprobar',    labelEn:'Approve',    show:['admin','lider'].includes(user.rol)},
     {key:'solicitudes'as AppView,label:'Solicitudes',labelEn:'Requests',  show:['admin','lider'].includes(user.rol)},
@@ -755,6 +1064,15 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false}:{
   const espListRange=useMemo(()=>catalogs?uniqueEsp(catalogs.especialidades_actividades):[], [catalogs]);
   const{url:mapaUrl}=useMapaUrl();
 
+  // Personas que figuran como líder Y como personal a la vez (ej. Profesional SIG,
+  // única persona en su área): a ellas sí se les permite repetirse en varias
+  // actividades del mismo día, porque no hay nadie más que las reemplace.
+  const documentosLiderYPersonal=useMemo(()=>{
+    if(!catalogs) return new Set<string>();
+    const docsLideres=new Set(catalogs.lideres.map(l=>l.documento));
+    return new Set(catalogs.personal.filter(p=>docsLideres.has(p.documento)).map(p=>p.documento));
+  },[catalogs]);
+
   async function fetchRangeData(){
     setRangeLoading(true);
     try{
@@ -954,7 +1272,7 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false}:{
     }
     const docCount=new Map<string,number>();
     actividades.forEach(a=>a.personal.forEach(p=>docCount.set(p.documento_personal,(docCount.get(p.documento_personal)||0)+1)));
-    const docsDup=[...docCount.entries()].filter(([,n])=>n>1).map(([doc])=>doc);
+    const docsDup=[...docCount.entries()].filter(([doc,n])=>n>1&&!documentosLiderYPersonal.has(doc)).map(([doc])=>doc);
     if(docsDup.length){
       const nombres=docsDup.map(doc=>catalogs?.personal.find(p=>p.documento===doc)?.nombre||doc).join(', ');
       showToast('err',`${nombres} está asignado en más de una actividad del mismo día. Quítalo de una de las dos.`);
@@ -1189,7 +1507,7 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false}:{
 
       {!readOnly&&actividades.map((a,idx)=>(
         <ActCard key={a.uid} index={idx} act={a} catalogs={catalogs} maquinaria={maquinaria}
-          blockedMap={blockedMap} readOnly={isRO}
+          blockedMap={blockedMap} readOnly={isRO} documentosLiderYPersonal={documentosLiderYPersonal}
           otherUsedPersonalIds={actividades.filter(x=>x.uid!==a.uid).flatMap(x=>x.personal.map(p=>p.personal_id))}
           onChange={p=>setActividades(arr=>arr.map(x=>x.uid===a.uid?{...x,...p}:x))}
           onRemove={()=>setActividades(arr=>arr.length<=1?arr:arr.filter(x=>x.uid!==a.uid))}/>
@@ -1207,9 +1525,10 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false}:{
 }
 
 // ── ActCard CON PANEL RESUMEN ─────────────────────────────────────
-function ActCard({index,act,catalogs,maquinaria,blockedMap,readOnly,otherUsedPersonalIds,onChange,onRemove}:{
+function ActCard({index,act,catalogs,maquinaria,blockedMap,readOnly,otherUsedPersonalIds,documentosLiderYPersonal,onChange,onRemove}:{
   index:number; act:ActForm; catalogs:Catalogs|null; maquinaria:Maq[];
   blockedMap:Record<string,string>; readOnly:boolean; otherUsedPersonalIds:string[];
+  documentosLiderYPersonal:Set<string>;
   onChange:(p:Partial<ActForm>)=>void; onRemove:()=>void;
 }){
   const[search,setSearch]=useState('');
@@ -1339,7 +1658,7 @@ function ActCard({index,act,catalogs,maquinaria,blockedMap,readOnly,otherUsedPer
               {persFilt.map(p=>{
                 const sel=!!act.personal.find(x=>x.documento_personal===p.documento);
                 const bl=blockedMap[p.documento];
-                const inOtherAct=!bl&&otherUsedPersonalIds.includes(p.id);
+                const inOtherAct=!bl&&!documentosLiderYPersonal.has(p.documento)&&otherUsedPersonalIds.includes(p.id);
                 return(
                   <div key={p.id} className="relative group">
                     <label className={`flex items-center gap-2 px-3 py-2 border-b border-slate-100 cursor-pointer text-sm ${bl?'bg-rose-50 cursor-not-allowed':inOtherAct&&!sel?'bg-orange-50':sel?'bg-blue-50':'hover:bg-slate-50'}`}>
@@ -1396,10 +1715,456 @@ function ActCard({index,act,catalogs,maquinaria,blockedMap,readOnly,otherUsedPer
   );
 }
 
+// ── ASISTENCIA (asistencia real del día vs. lo planeado) ────────────
+function imprimirAsistenciaDia(win:Window, filas:AsistMatrizFila[], fecha:string, residente:string, coordinador:string){
+  const css=`
+    *{box-sizing:border-box;margin:0;padding:0}
+    body{font-family:Arial,sans-serif;font-size:9px;color:#111;padding:14px}
+    .hdr{border-bottom:2px solid #003b7a;padding-bottom:8px;margin-bottom:10px}
+    .hdr h1{font-size:13px;color:#003b7a}
+    .hdr .zh{font-size:10px;color:#555;margin-left:6px}
+    .hdr p{font-size:10px;margin-top:4px}
+    table.mt{width:100%;border-collapse:collapse}
+    table.mt th,table.mt td{border:1px solid #cbd5e1;padding:3px 4px;text-align:center}
+    table.mt th{background:#f1f5f9;font-size:8px}
+    table.mt th .zh{display:block;font-size:7px;color:#64748b;font-weight:400}
+    table.mt td:nth-child(1),table.mt td:nth-child(3){text-align:left}
+    tr.tot td{background:#e2e8f0;font-weight:bold}
+    .ftr2{display:flex;gap:40px;margin-top:16px;font-size:10px}
+    .ftr2 .zh{font-size:8px;color:#666;display:block}
+  `;
+  // rowspan por columna (líder/especialidad) para combinar visualmente filas consecutivas
+  // iguales, igual que en el Excel — sin fusionar filas vacías (sin líder asignado ese día).
+  function rowspans(keyEn:(i:number)=>string, esVacio?:(i:number)=>boolean):number[]{
+    const spans=new Array(filas.length).fill(0);
+    let inicio=0;
+    for(let i=0;i<filas.length;i++){
+      const esUltima=i===filas.length-1;
+      if(esUltima||keyEn(i)!==keyEn(i+1)){
+        const vacia=esVacio?esVacio(i):!keyEn(i);
+        spans[inicio]=vacia?1:(i-inicio+1);
+        inicio=i+1;
+      }
+    }
+    return spans;
+  }
+  const liderSpans=rowspans(i=>filas[i].liderDisplay);
+  const espSpans=rowspans(i=>filas[i].especialidadDisplay);
+  const actSpans=rowspans(i=>filas[i].actividad_es);
+  const ubicSpans=rowspans(i=>`${filas[i].actividad_es}||${filas[i].ubicacion}`,i=>!filas[i].ubicacion);
+  const filasHtml=filas.map((f,i)=>{
+    const cols=MATRIZ_ASISTENCIA_KEYS.map(k=>`<td>${f.counts[k]?.length||''}</td>`).join('');
+    const liderTd=liderSpans[i]>0?`<td${liderSpans[i]>1?` rowspan="${liderSpans[i]}"`:''}>${f.liderDisplay}</td>`:'';
+    const espTd=espSpans[i]>0?`<td${espSpans[i]>1?` rowspan="${espSpans[i]}"`:''}>${f.especialidadDisplay}</td>`:'';
+    const actTd=actSpans[i]>0?`<td${actSpans[i]>1?` rowspan="${actSpans[i]}"`:''}>${f.actividad_es}</td>`:'';
+    const ubicTd=ubicSpans[i]>0?`<td${ubicSpans[i]>1?` rowspan="${ubicSpans[i]}"`:''}>${f.ubicacion}</td>`:'';
+    return `<tr>${liderTd}${espTd}${actTd}${ubicTd}<td>${f.supervisorDisplay}</td>${cols}<td><strong>${f.total}</strong></td></tr>`;
+  }).join('');
+  const headCols=MATRIZ_ASISTENCIA_CARGOS.map(c=>`<th>${c}<span class="zh">${zhCargo(c)}</span></th>`).join('');
+  // Deduplicado por persona: alguien que aparece en varias actividades el mismo día no debe
+  // contarse dos veces en el total general.
+  const totalGeneral=totalUnicoGeneral(filas);
+  const totalCols=MATRIZ_ASISTENCIA_KEYS.map(k=>`<td>${totalUnicoPorCargo(filas,k)}</td>`).join('');
+  const html=`<!DOCTYPE html><html lang=es><head><meta charset=UTF-8><title>Reporte personal diario ${fecha}</title><style>${css}</style></head><body>
+    <div class=hdr><h1>REPORTE DE DISTRIBUCIÓN DIARIA DEL PERSONAL <span class="zh">每日人员分布报告</span></h1><p>FECHA / 日期: <strong>${fecha}</strong></p></div>
+    <table class=mt><thead><tr><th>LIDER</th><th>ESPECIALIDAD</th><th>ACTIVIDAD</th><th>UBICACIÓN</th><th>SUPERVISOR</th>${headCols}<th>Total</th></tr></thead>
+    <tbody>${filasHtml||'<tr><td colspan="22">Sin actividades en el catálogo</td></tr>'}${filas.length?`<tr class=tot><td colspan="5">TOTAL GENERAL</td>${totalCols}<td>${totalGeneral}</td></tr>`:''}</tbody></table>
+    <div class=ftr2>
+      <div><strong>RESIDENTE AMBIENTAL</strong><span class="zh">环境驻场工程师</span><div>${residente||'—'}</div></div>
+      <div><strong>COORDINADOR AMBIENTAL</strong><span class="zh">环境协调员</span><div>${coordinador||'—'}</div></div>
+    </div>
+  </body></html>`;
+  win.document.write(html);win.document.close();setTimeout(()=>win.print(),500);
+}
+
+function PersonaAsistRow({persona,actsDelDia,catalogs,onChange,onReasignar}:{
+  persona:AsistPersonaForm; actsDelDia:Record<string,unknown>[]; catalogs:Catalogs;
+  onChange:(patch:Partial<AsistPersonaForm>)=>void;
+  onReasignar:(especialidadId:string,actividadCatId:string,liderId:string,areaId:string)=>void;
+}){
+  const[showReasignar,setShowReasignar]=useState(false);
+  const[espId,setEspId]=useState('');
+  const[actCatId,setActCatId]=useState('');
+  const[liderId,setLiderId]=useState('');
+  const[areaId,setAreaId]=useState('');
+  const[liderSearch,setLiderSearch]=useState('');
+
+  const esps=useMemo(()=>uniqueEsp(catalogs.especialidades_actividades.filter(e=>e.activo!==false)),[catalogs]);
+  const acts=useMemo(()=>espId?actsForEsp(catalogs.especialidades_actividades.filter(e=>e.activo!==false),espId):[],[catalogs,espId]);
+  const destinoExistente=useMemo(()=>actCatId?actsDelDia.find(a=>a.actividad_id===actCatId):null,[actCatId,actsDelDia]);
+  const lideresFilt=useMemo(()=>{
+    const q=liderSearch.trim().toLowerCase();
+    const activos=(catalogs.lideres||[]).filter(l=>l.activo!==false);
+    return q?activos.filter(l=>l.nombre.toLowerCase().includes(q)):activos;
+  },[catalogs,liderSearch]);
+
+  const reasignado=persona.actividad_real_id!==persona.actividad_original_id;
+  const destinoActual=reasignado?actsDelDia.find(a=>a.id===persona.actividad_real_id):null;
+  const destinoActRow=destinoActual?catalogs.especialidades_actividades.find(e=>e.id===destinoActual.actividad_id as string):null;
+
+  return(
+    <div className={`p-2 rounded-lg border ${persona.asistio?'border-slate-200 bg-white':'border-rose-200 bg-rose-50'}`}>
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="min-w-0">
+          <div className="font-medium text-sm truncate">{persona.nombre}{persona.es_lider&&<span className="ml-1 text-xs font-normal text-amber-600">★ Líder</span>}</div>
+          <div className="text-xs text-slate-500">{persona.documento_personal} · {persona.cargo_es}</div>
+          {reasignado&&destinoActRow&&<div className="text-xs text-blue-600 mt-0.5">🔄 Cambió a: {destinoActRow.actividad_es}</div>}
+        </div>
+        <div className="flex gap-1 flex-shrink-0">
+          <button className={`text-xs px-2 py-1 rounded font-medium ${persona.asistio?'bg-emerald-600 text-white':'bg-slate-200 text-slate-600'}`} onClick={()=>onChange({asistio:true})}>Asistió</button>
+          <button className={`text-xs px-2 py-1 rounded font-medium ${!persona.asistio?'bg-rose-600 text-white':'bg-slate-200 text-slate-600'}`} onClick={()=>onChange({asistio:false})}>No asistió</button>
+          <button className="text-xs px-2 py-1 rounded font-medium bg-blue-100 text-blue-700" onClick={()=>setShowReasignar(v=>!v)}>🔄 Cambio de actividad</button>
+        </div>
+      </div>
+
+      {!persona.asistio&&(
+        <div className="mt-2 pl-2 border-l-2 border-rose-300 space-y-1">
+          <div className="flex items-center gap-3 text-xs">
+            <label className="flex items-center gap-1 cursor-pointer"><input type="radio" checked={persona.conJustificacion} onChange={()=>onChange({conJustificacion:true})}/> Con justificación</label>
+            <label className="flex items-center gap-1 cursor-pointer"><input type="radio" checked={!persona.conJustificacion} onChange={()=>onChange({conJustificacion:false,motivo_ausencia:''})}/> Sin justificación</label>
+          </div>
+          {persona.conJustificacion&&<input className="input text-sm" placeholder="Motivo de la ausencia" value={persona.motivo_ausencia} onChange={e=>onChange({motivo_ausencia:e.target.value})}/>}
+        </div>
+      )}
+
+      {showReasignar&&(
+        <div className="mt-2 pl-2 border-l-2 border-blue-300 space-y-2 text-sm">
+          <div className="grid grid-cols-2 gap-2">
+            <select className="select text-sm" value={espId} onChange={e=>{setEspId(e.target.value);setActCatId('');}}>
+              <option value="">— Especialidad —</option>
+              {esps.map(e=><option key={e.id} value={e.id}>{e.especialidad_es}</option>)}
+            </select>
+            <select className="select text-sm" value={actCatId} disabled={!espId} onChange={e=>setActCatId(e.target.value)}>
+              <option value="">— Actividad —</option>
+              {acts.map(a=><option key={a.id} value={a.id}>{a.actividad_es}</option>)}
+            </select>
+          </div>
+          {actCatId&&!destinoExistente&&(
+            <div className="space-y-1 bg-blue-50 border border-blue-200 rounded p-2">
+              <div className="text-xs text-blue-700">Esta actividad no está planeada hoy — indica líder y área para crearla.</div>
+              <input className="input text-sm" placeholder="🔎 Buscar líder…" value={liderSearch} onChange={e=>{setLiderSearch(e.target.value);setLiderId('');}}/>
+              {liderSearch&&!liderId&&(
+                <div className="border border-slate-200 rounded max-h-28 overflow-y-auto bg-white">
+                  {lideresFilt.map(l=><button key={l.id} className="w-full text-left px-2 py-1 text-xs hover:bg-blue-50" onClick={()=>{setLiderId(l.id);setLiderSearch(l.nombre);}}>{l.nombre} <span className="text-slate-400">{l.cargo_es}</span></button>)}
+                </div>
+              )}
+              <select className="select text-sm" value={areaId} onChange={e=>setAreaId(e.target.value)}>
+                <option value="">— Área —</option>
+                {catalogs.areas.map(a=><option key={a.id} value={a.id}>{a.area_es}</option>)}
+              </select>
+            </div>
+          )}
+          {actCatId&&destinoExistente&&<div className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded p-2">Ya planeada — se usará esa actividad existente.</div>}
+          <button className="btn-secondary text-xs" disabled={!actCatId} onClick={()=>{onReasignar(espId,actCatId,liderId,areaId);setShowReasignar(false);}}>Confirmar cambio</button>
+        </div>
+      )}
+
+      <input className="input text-xs mt-2" placeholder="Observación (opcional)" value={persona.novedad} onChange={e=>onChange({novedad:e.target.value})}/>
+    </div>
+  );
+}
+
+function AsistenciaModule({user,catalogs,showToast,setView}:{
+  user:Profile; catalogs:Catalogs|null; showToast:(k:'ok'|'err'|'info',m:string)=>void; setView:(v:AppView)=>void;
+}){
+  const[fecha,setFecha]=useState(today());
+  // Especialidad a reportar: por defecto la propia del usuario, pero cualquiera puede cambiarla
+  // (ej. cubrir a alguien que no puede) y "" = Todas, para que admin pueda cargar/garantizar la
+  // asistencia completa del día si hace falta.
+  const[espId,setEspId]=useState(user.especialidad_id||'');
+  const[grupos,setGrupos]=useState<AsistActividadGrupo[]>([]);
+  const[actsDelDia,setActsDelDia]=useState<Record<string,unknown>[]>([]);
+  const[loading,setLoading]=useState(false);
+  const[saving,setSaving]=useState(false);
+  const[exporting,setExporting]=useState(false);
+  const[residente,setResidente]=useState('NICOLE DANIELA OVALLE CASTELBLANCO');
+  const[coordinador,setCoordinador]=useState('DAVID CETINA');
+
+  const espList=useMemo(()=>catalogs?uniqueEsp(catalogs.especialidades_actividades):[],[catalogs]);
+  const espIdsScope=useMemo(()=>{
+    if(!espId||!catalogs) return null; // null = todas
+    const espRow=catalogs.especialidades_actividades.find(e=>e.id===espId);
+    const espName=(espRow?.especialidad_es||'').trim().toLowerCase();
+    return espName?catalogs.especialidades_actividades.filter(e=>(e.especialidad_es||'').trim().toLowerCase()===espName).map(e=>e.id):[espId];
+  },[espId,catalogs]);
+
+  const load=useCallback(async()=>{
+    if(!fecha||!catalogs) return;
+    setLoading(true);
+    try{
+      // Ya no se limita a "mis propias actividades": se carga por especialidad (o todas), sin
+      // importar quién las planeó, para que cualquiera pueda reportar la asistencia de un
+      // compañero que no pueda hacerlo ese día.
+      let qActs=supabase.from('actividades_programadas').select('*').eq('fecha',fecha);
+      if(espIdsScope) qActs=qActs.in('especialidad_id',espIdsScope);
+      const{data:acts}=await qActs;
+      const actsArr=(acts||[]) as Record<string,unknown>[];
+      if(!actsArr.length){ setGrupos([]); setLoading(false); return; }
+      const actIds=actsArr.map(a=>a.id as string);
+      const[{data:pa},{data:asistExist},{data:todasActs}]=await Promise.all([
+        supabase.from('personal_asignado').select('*').in('actividad_programada_id',actIds),
+        // El .order('id') no cambia el resultado, pero es necesario: sin él, un proxy delante de
+        // la API de Supabase devuelve una respuesta vieja cacheada por url exacta para esta
+        // combinación de filtros (confirmado con fecha+actividad_id+reporte_id repetidos) — con
+        // cualquier parámetro extra válido en la url dejar de repetirse esa url exacta alcanza
+        // para evitarlo. Sin esto, recargar después de guardar mostraba la asistencia vieja.
+        supabase.from('asistencia_real').select('*').eq('fecha',fecha).in('actividad_id',actIds).is('reporte_id',null).order('id'),
+        supabase.from('actividades_programadas').select('*').eq('fecha',fecha),
+      ]);
+      setActsDelDia((todasActs||[]) as Record<string,unknown>[]);
+      const paArr=(pa||[]) as Record<string,unknown>[];
+      const personalIds=[...new Set(paArr.map(p=>p.personal_id as string))];
+      let personalMap:Record<string,{nombre:string;cargo_es:string}>={};
+      if(personalIds.length){
+        const{data:pers}=await supabase.from('personal').select('id,nombre,cargo_es').in('id',personalIds);
+        (pers||[]).forEach((p:Record<string,unknown>)=>{personalMap[p.id as string]={nombre:p.nombre as string,cargo_es:p.cargo_es as string};});
+      }
+      // Clave por documento (no por personal_id): los líderes también se marcan como asistencia
+      // y no siempre tienen fila en la tabla `personal` (personal_id queda null para ellos).
+      // Un mismo documento puede tener VARIAS filas guardadas — un líder puede liderar más de una
+      // actividad el mismo día, cada una con su propia fila de asistencia. Si se toma "la última"
+      // por documento (Map simple) se pierden/confunden las demás: por eso se guarda un arreglo
+      // por documento y, para el líder, se busca la fila que corresponde EXACTAMENTE a esta
+      // actividad (por actividad_id), no cualquiera del mismo documento.
+      const asistExistArr=(asistExist||[]) as Record<string,unknown>[];
+      const asistByDoc=new Map<string,Record<string,unknown>>();
+      const asistPorDoc=new Map<string,Record<string,unknown>[]>();
+      asistExistArr.forEach(a=>{
+        asistByDoc.set(a.documento_personal as string,a);
+        const doc=a.documento_personal as string;
+        if(!asistPorDoc.has(doc)) asistPorDoc.set(doc,[]);
+        asistPorDoc.get(doc)!.push(a);
+      });
+
+      const gruposArr:AsistActividadGrupo[]=actsArr.map(a=>{
+        const actRow=catalogs.especialidades_actividades.find(e=>e.id===a.actividad_id as string);
+        const areaRow=catalogs.areas.find(ar=>ar.id===a.area_id as string);
+        const liderRow=catalogs.lideres.find(l=>l.id===a.lider_id as string);
+        const personas:AsistPersonaForm[]=paArr.filter(p=>p.actividad_programada_id===a.id as string).map(p=>{
+          const info=personalMap[p.personal_id as string]||{nombre:p.documento_personal as string,cargo_es:''};
+          const prev=asistByDoc.get(p.documento_personal as string);
+          return{
+            personal_id:p.personal_id as string, documento_personal:p.documento_personal as string,
+            nombre:info.nombre, cargo_es:info.cargo_es,
+            actividad_original_id:a.id as string,
+            actividad_real_id:(prev?.actividad_id as string)||(a.id as string),
+            asistio:prev?(prev.asistio as boolean):true,
+            conJustificacion:prev?!!(prev.motivo_ausencia):false,
+            motivo_ausencia:(prev?.motivo_ausencia as string)||'',
+            novedad:(prev?.novedad as string)||'',
+            asistencia_real_id:prev?.id as string|undefined,
+          };
+        });
+        if(liderRow){
+          // Solo cuenta como "ya guardado para ESTA actividad" si su actividad_id coincide
+          // exactamente con la de este grupo — si no, es la fila de OTRA actividad que también
+          // lidera, y aquí debe verse como si no tuviera nada guardado todavía (asistió por
+          // defecto, sin reasignación).
+          const prevLider=(asistPorDoc.get(liderRow.documento)||[]).find(r=>r.actividad_id as string===a.id as string);
+          const personalMatch=catalogs.personal.find(p=>p.documento===liderRow.documento);
+          personas.unshift({
+            personal_id:personalMatch?.id||'', documento_personal:liderRow.documento,
+            nombre:liderRow.nombre, cargo_es:liderRow.cargo_es,
+            actividad_original_id:a.id as string,
+            actividad_real_id:(prevLider?.actividad_id as string)||(a.id as string),
+            asistio:prevLider?(prevLider.asistio as boolean):true,
+            conJustificacion:prevLider?!!(prevLider.motivo_ausencia):false,
+            motivo_ausencia:(prevLider?.motivo_ausencia as string)||'',
+            novedad:(prevLider?.novedad as string)||'',
+            asistencia_real_id:prevLider?.id as string|undefined,
+            es_lider:true,
+          });
+        }
+        return{
+          actividad_programada_id:a.id as string, especialidad_id:a.especialidad_id as string,
+          actividad_id:a.actividad_id as string, actividad_es:actRow?.actividad_es||'',
+          area_es:areaRow?.area_es||'', lider_nombre:liderRow?.nombre||'', lider_cargo:liderRow?.cargo_es||'',
+          personas,
+        };
+      });
+      setGrupos(gruposArr);
+    } catch(e:unknown){ showToast('err',(e as Error)?.message||'Error cargando'); }
+    finally{ setLoading(false); }
+  },[fecha,user.id,catalogs,espIdsScope]);
+
+  useEffect(()=>{ load(); },[load]);
+
+  function updatePersona(actIdx:number, docPersonal:string, patch:Partial<AsistPersonaForm>){
+    setGrupos(prev=>prev.map((g,i)=>i!==actIdx?g:{...g,personas:g.personas.map(p=>p.documento_personal===docPersonal?{...p,...patch}:p)}));
+  }
+
+  async function reasignar(actIdx:number, docPersonal:string, especialidadId:string, actividadCatId:string, liderId:string, areaId:string){
+    let destino=actsDelDia.find(a=>a.actividad_id===actividadCatId);
+    if(!destino){
+      if(!liderId||!areaId){ showToast('err','Elige líder y área para crear la actividad'); return; }
+      try{
+        const{data:prog,error:pe}=await supabase.from('programaciones').upsert(
+          {fecha,usuario_id:user.id,usuario_nombre:user.nombre,estado:'borrador',updated_at:new Date().toISOString()},
+          {onConflict:'fecha,usuario_id'}
+        ).select().single();
+        if(pe||!prog) throw new Error(pe?.message||'Error creando programación');
+        const{data:nuevaAct,error:ae}=await supabase.from('actividades_programadas').insert({
+          programacion_id:prog.id,fecha,usuario_id:user.id,especialidad_id:especialidadId,
+          actividad_id:actividadCatId,area_id:areaId,lider_id:liderId,
+        }).select().single();
+        if(ae||!nuevaAct) throw new Error(ae?.message||'Error creando actividad');
+        destino=nuevaAct as Record<string,unknown>;
+        setActsDelDia(prev=>[...prev,destino!]);
+      } catch(e:unknown){ showToast('err',(e as Error)?.message||'Error'); return; }
+    }
+    updatePersona(actIdx,docPersonal,{actividad_real_id:destino!.id as string,asistio:true});
+    showToast('ok','Persona reasignada ✓');
+  }
+
+  async function guardar(){
+    setSaving(true);
+    try{
+      const todas=grupos.flatMap(g=>g.personas);
+      for(const p of todas){
+        if(!p.asistio&&p.conJustificacion&&!p.motivo_ausencia.trim()){ showToast('err',`Falta el motivo de ausencia de ${p.nombre}`); setSaving(false); return; }
+      }
+      // Se piden los ids existentes AHORA (no los que quedaron en el estado local, que solo
+      // recuerdan una fila por persona) para no dejar duplicados huérfanos si hubo guardados
+      // previos — de ahí salían los conteos "de más" en la matriz. Se limita a las actividades
+      // que están cargadas en esta vista (no por usuario_id): así, si alguien más ya guardó algo
+      // para estas mismas actividades, este guardado lo reemplaza en vez de duplicarlo — necesario
+      // ahora que cualquiera puede reportar la especialidad de otro.
+      const actIdsScope=grupos.map(g=>g.actividad_programada_id);
+      // .order('id'): ver comentario en load() — sin esto esta lectura puede devolver [] cacheado
+      // y dejar huérfanas las filas viejas que se supone reemplaza este guardado.
+      const{data:existentes}=actIdsScope.length?await supabase.from('asistencia_real').select('id')
+        .eq('fecha',fecha).in('actividad_id',actIdsScope).is('reporte_id',null).order('id'):{data:[]};
+      const idsAnteriores=(existentes||[]).map(r=>r.id as string);
+      // Insertamos primero las filas nuevas; solo si el insert completo tiene éxito borramos las
+      // anteriores (mismo patrón seguro que Planeación — ver incidente de memoria).
+      if(todas.length){
+        const{error:insErr}=await supabase.from('asistencia_real').insert(todas.map(p=>({
+          fecha,usuario_id:user.id,personal_id:p.personal_id||null,documento_personal:p.documento_personal,
+          actividad_id:p.actividad_real_id,asistio:p.asistio,
+          motivo_ausencia:!p.asistio&&p.conJustificacion?p.motivo_ausencia.trim():null,
+          novedad:p.novedad.trim()||null,
+          reporte_id:null,
+        })));
+        if(insErr) throw insErr;
+      }
+      if(idsAnteriores.length){
+        await supabase.from('asistencia_real').delete().in('id',idsAnteriores);
+      }
+      showToast('ok','Asistencia guardada ✓');
+      load();
+    } catch(e:unknown){ showToast('err',(e as Error)?.message||'Error guardando'); }
+    finally{ setSaving(false); }
+  }
+
+  async function fetchAsistenciaDia(){
+    const{data:acts,error:actsErr}=await supabase.from('actividades_programadas').select('*').eq('fecha',fecha);
+    if(actsErr){ showToast('err',`Error cargando actividades: ${actsErr.message}`); return null; }
+    const actsArr=(acts||[]) as Record<string,unknown>[];
+    // No se corta si no hay nada planeado ese día: la matriz siempre muestra el catálogo completo
+    // de actividades (en blanco donde no hubo planeación), así que se sigue de largo con 0 actos.
+    // .order('id'): ver comentario en load() — evita servir una respuesta vieja cacheada.
+    const{data:asist,error:asistErr}=await supabase.from('asistencia_real').select('*').eq('fecha',fecha).order('id');
+    if(asistErr){ showToast('err',`Error cargando asistencia: ${asistErr.message}`); return null; }
+    const asistArr=(asist||[]) as Record<string,unknown>[];
+    const personalIds=[...new Set(asistArr.map(a=>a.personal_id as string).filter(Boolean))];
+    let personalMap:Record<string,{nombre:string;cargo_es:string}>={};
+    if(personalIds.length){
+      const{data:pers,error:persErr}=await supabase.from('personal').select('id,nombre,cargo_es').in('id',personalIds);
+      if(persErr) showToast('err',`Error cargando personal: ${persErr.message}`);
+      (pers||[]).forEach((p:Record<string,unknown>)=>{personalMap[p.id as string]={nombre:p.nombre as string,cargo_es:p.cargo_es as string};});
+    }
+    return{actsArr,asistArr,personalMap};
+  }
+
+  async function descargarExcelDia(){
+    if(!catalogs) return;
+    setExporting(true);
+    try{
+      const d=await fetchAsistenciaDia(); if(!d) return;
+      const filas=buildAsistMatrizFilas(d.actsArr,d.asistArr,d.personalMap,catalogs);
+      const wb=new ExcelJS.Workbook();
+      buildAsistenciaDiariaSheet(wb,'Asistencia',filas,fecha,residente,coordinador);
+      await descargarWorkbook(wb,`Reporte_personal_diario_${fecha}.xlsx`);
+      showToast('ok','Excel descargado');
+    } catch(e:unknown){ showToast('err',(e as Error)?.message||'Error'); }
+    finally{ setExporting(false); }
+  }
+
+  async function imprimirDia(){
+    if(!catalogs) return;
+    // La ventana se abre YA, de forma síncrona dentro del click — si se abre después de un
+    // await, la mayoría de navegadores bloquean el popup sin avisar (así se veía "no pasa nada").
+    const win=window.open('','_blank');
+    if(!win){ showToast('err','El navegador bloqueó la ventana. Permite pop-ups para este sitio e inténtalo de nuevo.'); return; }
+    win.document.write('<p style="font-family:sans-serif;padding:20px;color:#64748b">Generando reporte…</p>');
+    setExporting(true);
+    try{
+      const d=await fetchAsistenciaDia();
+      if(!d){ win.close(); return; }
+      const filas=buildAsistMatrizFilas(d.actsArr,d.asistArr,d.personalMap,catalogs);
+      imprimirAsistenciaDia(win,filas,fecha,residente,coordinador);
+    } catch(e:unknown){ showToast('err',(e as Error)?.message||'Error'); win.close(); }
+    finally{ setExporting(false); }
+  }
+
+  if(!catalogs) return <div className="card p-6 text-center text-slate-500">Cargando…</div>;
+
+  return(
+    <div className="space-y-4">
+      <div className="card p-4 flex flex-col sm:flex-row gap-3 items-end justify-between flex-wrap">
+        <div className="flex-1 min-w-[160px]"><label className="label">Fecha</label><input type="date" className="input" value={fecha} onChange={e=>setFecha(e.target.value)}/></div>
+        <div className="flex-1 min-w-[180px]">
+          <label className="label">Especialidad a reportar</label>
+          <select className="select" value={espId} onChange={e=>setEspId(e.target.value)}>
+            <option value="">Todas las especialidades</option>
+            {espList.map(e=><option key={e.id} value={e.id}>{e.especialidad_es}</option>)}
+          </select>
+        </div>
+        <div className="flex items-end gap-2 flex-wrap">
+          <div><label className="label">Residente Ambiental</label><input className="input text-sm w-40" placeholder="Nombre" value={residente} onChange={e=>setResidente(e.target.value)}/></div>
+          <div><label className="label">Coordinador Ambiental</label><input className="input text-sm w-40" placeholder="Nombre" value={coordinador} onChange={e=>setCoordinador(e.target.value)}/></div>
+          <button className="btn-secondary text-xs" disabled={exporting} onClick={descargarExcelDia}>{exporting?'Generando…':'📥 Excel día'}</button>
+          <button className="btn-secondary text-xs" disabled={exporting} onClick={imprimirDia}>🖨️ PDF día</button>
+        </div>
+      </div>
+      <p className="text-xs text-slate-500 -mt-2">
+        Marca aquí la asistencia de {espId?'esta especialidad':'todas las especialidades'} para el día — no solo lo que tú planeaste. Útil para cubrir a alguien que no pueda reportar.
+      </p>
+
+      {loading&&<div className="card p-6 text-center text-slate-500">Cargando…</div>}
+      {!loading&&!grupos.length&&(
+        <div className="card p-6 text-center text-slate-500">
+          No hay actividades planeadas para el {fecha}{espId?' en esta especialidad':''}.
+          <div className="mt-2"><button className="text-sm text-blue-600 underline" onClick={()=>setView('planear')}>Ir a Planear</button></div>
+        </div>
+      )}
+
+      {grupos.map((g,gi)=>(
+        <div key={g.actividad_programada_id} className="card p-0 overflow-hidden">
+          <div className="px-4 py-3 bg-[#003b7a] text-white">
+            <div className="font-semibold">{g.actividad_es}</div>
+            <div className="text-xs text-blue-100">{g.area_es} · Líder: {g.lider_nombre}{g.lider_cargo?` (${g.lider_cargo})`:''}</div>
+          </div>
+          <div className="p-4 space-y-2">
+            {!g.personas.length&&<div className="text-sm text-slate-400 italic">Sin personal planeado</div>}
+            {g.personas.map(p=>(
+              <PersonaAsistRow key={p.documento_personal} persona={p} actsDelDia={actsDelDia} catalogs={catalogs}
+                onChange={patch=>updatePersona(gi,p.documento_personal,patch)}
+                onReasignar={(espId,actCatId,liderId,areaId)=>reasignar(gi,p.documento_personal,espId,actCatId,liderId,areaId)}/>
+            ))}
+          </div>
+        </div>
+      ))}
+
+      {!!grupos.length&&<button className="btn-primary" disabled={saving} onClick={guardar}>{saving?'Guardando…':'💾 Guardar asistencia'}</button>}
+    </div>
+  );
+}
+
 // ── REPORTE DIARIO ────────────────────────────────────────────────
-function ReporteModule({user,catalogs,maquinaria,configActs,showToast}:{
+function ReporteModule({user,catalogs,maquinaria,configActs,showToast,setView}:{
   user:Profile; catalogs:Catalogs|null; maquinaria:Maq[];
-  configActs:ConfigAct[]; showToast:(k:'ok'|'err'|'info',m:string)=>void;
+  configActs:ConfigAct[]; showToast:(k:'ok'|'err'|'info',m:string)=>void; setView:(v:AppView)=>void;
 }){
   const[step,setStep]=useState(1);
   const[fecha,setFecha]=useState(today());
@@ -1438,26 +2203,65 @@ function ReporteModule({user,catalogs,maquinaria,configActs,showToast}:{
         .then(({data})=>setSolicitudOk(!!data));
     } else { setSolicitudOk(false); }
     (async()=>{
+      // La asistencia ya NO se captura aquí: se lee de solo lectura lo que ya se guardó en el
+      // módulo "Asistencia" (asistencia_real con reporte_id todavía null = pendiente de reporte).
+      // Ya no se filtra por usuario_id: desde que Asistencia se marca por especialidad (no por
+      // "mis propias actividades"), quien la haya reportado puede ser otra persona cubriendo — el
+      // Reporte debe ver esos datos igual, no solo los que él mismo guardó.
       const espRow=catalogs?.especialidades_actividades.find(e=>e.id===espId);
       const espName=(espRow?.especialidad_es||'').trim().toLowerCase();
-      const espIds=espName&&catalogs?catalogs.especialidades_actividades.filter(e=>(e.especialidad_es||'').trim().toLowerCase()===espName).map(e=>e.id):[espId];
-      const{data:acts}=await supabase.from('actividades_programadas').select('id').eq('fecha',fecha).in('especialidad_id',espIds.length?espIds:[espId]);
-      if(!acts?.length){setAsistencia([]);return;}
-      const actIds=(acts as Record<string,unknown>[]).map(a=>a.id as string);
-      const{data:paData}=await supabase.from('personal_asignado').select('personal_id,documento_personal').in('actividad_programada_id',actIds);
-      const personalIds=[...new Set((paData||[]).map(p=>(p as Record<string,unknown>).personal_id as string))];
+      const espIdsArr=espName&&catalogs?catalogs.especialidades_actividades.filter(e=>(e.especialidad_es||'').trim().toLowerCase()===espName).map(e=>e.id):[espId];
+      const espIds=new Set(espIdsArr.length?espIdsArr:[espId]);
+      const{data:actsEsp}=await supabase.from('actividades_programadas').select('id,especialidad_id,actividad_id,lider_id')
+        .eq('fecha',fecha).in('especialidad_id',espIdsArr.length?espIdsArr:[espId]);
+      const actsEspArr=(actsEsp||[]) as Record<string,unknown>[];
+      if(!actsEspArr.length){ setAsistencia([]); return; }
+      const actIdsEsp=actsEspArr.map(a=>a.id as string);
+      // .order('id'): ver comentario en load() de AsistenciaModule — evita servir una respuesta
+      // vieja cacheada.
+      const{data:asistRows}=await supabase.from('asistencia_real').select('*')
+        .eq('fecha',fecha).in('actividad_id',actIdsEsp).is('reporte_id',null).order('id');
+      const rows=(asistRows||[]) as Record<string,unknown>[];
+      if(!rows.length){ setAsistencia([]); return; }
+      const actMap:Record<string,{especialidad_id:string;actividad_id:string}>={};
+      actsEspArr.forEach((a:Record<string,unknown>)=>{actMap[a.id as string]={especialidad_id:a.especialidad_id as string,actividad_id:a.actividad_id as string};});
+      const filtered=rows.filter(r=>{
+        const info=actMap[r.actividad_id as string];
+        return info&&espIds.has(info.especialidad_id);
+      });
+      if(!filtered.length){ setAsistencia([]); return; }
+      const docs=[...new Set(filtered.map(r=>r.documento_personal as string))];
+      const personalIds=[...new Set(filtered.map(r=>r.personal_id as string))];
+      const[{data:pers},{data:paOrig}]=await Promise.all([
+        personalIds.length?supabase.from('personal').select('id,nombre,cargo_es').in('id',personalIds):Promise.resolve({data:[]}),
+        docs.length?supabase.from('personal_asignado').select('documento_personal,actividad_programada_id').eq('fecha',fecha).in('documento_personal',docs):Promise.resolve({data:[]}),
+      ]);
       let personalMap:Record<string,{nombre:string;cargo_es:string}>={};
-      if(personalIds.length){
-        const{data:pers}=await supabase.from('personal').select('id,nombre,cargo_es').in('id',personalIds);
-        (pers||[]).forEach((p:Record<string,unknown>)=>{personalMap[p.id as string]={nombre:p.nombre as string,cargo_es:p.cargo_es as string};});
-      }
-      const seen=new Set<string>();
-      setAsistencia((paData||[]).filter((r:Record<string,unknown>)=>{
-        const doc=r.documento_personal as string;
-        if(seen.has(doc)) return false; seen.add(doc); return true;
-      }).map((r:Record<string,unknown>)=>{
-        const info=personalMap[r.personal_id as string]||{nombre:r.documento_personal as string,cargo_es:''};
-        return { personal_id:r.personal_id as string, documento_personal:r.documento_personal as string, nombre:info.nombre, cargo_es:info.cargo_es, asistio:true, motivo_ausencia:'', ausencia_parcial:false, hora_ausencia_ini:'', hora_ausencia_fin:'', jornada_parcial:false, hora_jornada_ini:'', hora_jornada_fin:'', es_adicional:false };
+      (pers||[]).forEach((p:Record<string,unknown>)=>{personalMap[p.id as string]={nombre:p.nombre as string,cargo_es:p.cargo_es as string};});
+      const origPorDoc:Record<string,string>={};
+      (paOrig||[]).forEach((p:Record<string,unknown>)=>{ if(!origPorDoc[p.documento_personal as string]) origPorDoc[p.documento_personal as string]=p.actividad_programada_id as string; });
+      // Los líderes no están en personal_asignado — su actividad "original" es donde figuran como lider_id.
+      actsEspArr.forEach(a=>{
+        const liderRow=catalogs?.lideres.find(l=>l.id===a.lider_id as string);
+        if(liderRow&&!origPorDoc[liderRow.documento]) origPorDoc[liderRow.documento]=a.id as string;
+      });
+      setAsistencia(filtered.map(r=>{
+        const info=personalMap[r.personal_id as string]
+          ||(()=>{const l=catalogs?.lideres.find(x=>x.documento===r.documento_personal as string);return l?{nombre:l.nombre,cargo_es:l.cargo_es}:{nombre:r.documento_personal as string,cargo_es:''};})();
+        const actInfo=actMap[r.actividad_id as string];
+        const actRow=catalogs?.especialidades_actividades.find(e=>e.id===actInfo?.actividad_id);
+        const origId=origPorDoc[r.documento_personal as string];
+        return {
+          personal_id:r.personal_id as string, documento_personal:r.documento_personal as string,
+          nombre:info.nombre, cargo_es:info.cargo_es,
+          asistio:r.asistio as boolean, motivo_ausencia:(r.motivo_ausencia as string)||'',
+          ausencia_parcial:false, hora_ausencia_ini:'', hora_ausencia_fin:'',
+          jornada_parcial:false, hora_jornada_ini:'', hora_jornada_fin:'', es_adicional:false,
+          asistencia_real_id:r.id as string,
+          actividad_es:actRow?.actividad_es||'',
+          cambioActividad:!!origId&&origId!==(r.actividad_id as string),
+          novedad:(r.novedad as string)||'',
+        };
       }));
     })();
   },[fecha,espId,user.id,esDiaAnt,catalogs]);
@@ -1514,6 +2318,16 @@ function ReporteModule({user,catalogs,maquinaria,configActs,showToast}:{
   async function submit(){
     if(!fecha||!espId){showToast('err','Falta fecha o especialidad');return;}
     if(esDiaAnt&&!solicitudOk&&user.rol!=='admin'){showToast('err','Necesitas aprobación para reportar día anterior. Ve a Solicitudes.');return;}
+    if(!asistencia.length){
+      const espRow=catalogs?.especialidades_actividades.find(e=>e.id===espId);
+      const espName=(espRow?.especialidad_es||'').trim().toLowerCase();
+      const espIdsChk=espName&&catalogs?catalogs.especialidades_actividades.filter(e=>(e.especialidad_es||'').trim().toLowerCase()===espName).map(e=>e.id):[espId];
+      const{count}=await supabase.from('actividades_programadas').select('id',{count:'exact',head:true}).eq('fecha',fecha).in('especialidad_id',espIdsChk.length?espIdsChk:[espId]);
+      if((count||0)>0){
+        showToast('err','Hay actividades planeadas sin asistencia registrada. Completa "Asistencia" primero.');
+        return;
+      }
+    }
     setSaving(true);
     let rid:string|null=null;
     try{
@@ -1543,19 +2357,19 @@ function ReporteModule({user,catalogs,maquinaria,configActs,showToast}:{
           horas_perdidas:horasLost([s]),
           descripcion:`[${s.tipo_susp}${s.tipo_susp==='otro'?': '+s.otro_desc:''}] ${s.descripcion}`,
         }))):Promise.resolve(null),
-        asistencia.length?supabase.from('asistencia_real').insert(asistencia.map(a=>({
-          reporte_id:rid,fecha,usuario_id:user.id,
-          personal_id:a.personal_id,documento_personal:a.documento_personal,
-          asistio:a.asistio,motivo_ausencia:a.motivo_ausencia||null,
-          horas_trabajadas:a.asistio?(a.jornada_parcial&&a.hora_jornada_ini&&a.hora_jornada_fin?calcHoras(a.hora_jornada_ini,a.hora_jornada_fin):horasReal):0,
-          ausencia_parcial:a.ausencia_parcial||false,
-          hora_ausencia_ini:a.ausencia_parcial&&a.hora_ausencia_ini?a.hora_ausencia_ini:null,
-          hora_ausencia_fin:a.ausencia_parcial&&a.hora_ausencia_fin?a.hora_ausencia_fin:null,
-          jornada_parcial:a.jornada_parcial||false,
-          hora_jornada_ini:a.jornada_parcial&&a.hora_jornada_ini?a.hora_jornada_ini:null,
-          hora_jornada_fin:a.jornada_parcial&&a.hora_jornada_fin?a.hora_jornada_fin:null,
-          es_adicional:a.es_adicional||false,
-        }))):Promise.resolve(null),
+        // La asistencia ya no se inserta acá: viene pre-cargada (solo lectura) desde el módulo
+        // Asistencia. Acá solo "finalizamos" esas filas: les asignamos este reporte_id y calculamos
+        // horas_trabajadas con la jornada de hoy (Asistencia no conoce la jornada todavía).
+        (async()=>{
+          if(!asistencia.length) return{error:null};
+          const idsPresentes=asistencia.filter(a=>a.asistio&&a.asistencia_real_id).map(a=>a.asistencia_real_id!);
+          const idsAusentes=asistencia.filter(a=>!a.asistio&&a.asistencia_real_id).map(a=>a.asistencia_real_id!);
+          const results=await Promise.all([
+            idsPresentes.length?supabase.from('asistencia_real').update({reporte_id:rid,horas_trabajadas:horasReal}).in('id',idsPresentes):Promise.resolve({error:null}),
+            idsAusentes.length?supabase.from('asistencia_real').update({reporte_id:rid,horas_trabajadas:0}).in('id',idsAusentes):Promise.resolve({error:null}),
+          ]);
+          return{error:results.find(r=>r.error)?.error||null};
+        })(),
         maqDia.filter(m=>m.uso==='si').length?supabase.from('novedades_maquinaria').insert(
           maqDia.filter(m=>m.uso==='si').map(m=>({
             reporte_id:rid,fecha,usuario_id:user.id,maquinaria_id:m.maquinaria_id,
@@ -1770,65 +2584,39 @@ function ReporteModule({user,catalogs,maquinaria,configActs,showToast}:{
       {step===4&&(
         <div className="card p-4 space-y-3">
           <h3 className="font-bold text-[#003b7a]">Paso 4 — Asistencia real</h3>
-          <div className="flex gap-4 text-sm flex-wrap">
-            <span>Planeado: <strong>{asistencia.length}</strong></span>
-            <span className="text-emerald-600">Asistió: <strong>{asistio}</strong></span>
-            <span>Cumplimiento: <strong>{efic}%</strong> {sem(efic)}</span>
-          </div>
+          <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded p-2">
+            Esto ya no se llena aquí — se trae de solo lectura desde el módulo <strong>Asistencia</strong>.
+            ¿Necesitas corregir algo? Ve a Asistencia mientras el reporte no se haya enviado.
+          </p>
+          {!!asistencia.length&&(
+            <div className="flex gap-4 text-sm flex-wrap">
+              <span>Cargado: <strong>{asistencia.length}</strong></span>
+              <span className="text-emerald-600">Asistió: <strong>{asistio}</strong></span>
+              <span>Cumplimiento: <strong>{efic}%</strong> {sem(efic)}</span>
+            </div>
+          )}
+          {!asistencia.length&&(
+            <div className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded p-3 flex items-center justify-between gap-2 flex-wrap">
+              <span>No hay asistencia registrada para este día/especialidad todavía.</span>
+              <button className="btn-secondary text-xs" onClick={()=>setView('asistencia')}>Ir a Asistencia</button>
+            </div>
+          )}
           <div className="space-y-2">
-            {asistencia.map((a,i)=>(
-              <div key={a.personal_id} className={`p-3 border rounded-lg space-y-2 ${a.es_adicional?'border-amber-200 bg-amber-50':'border-slate-200'}`}>
-                <div className="flex items-center gap-3 flex-wrap">
-                  <input type="checkbox" checked={a.asistio} onChange={e=>setAsistencia(arr=>arr.map((x,j)=>j===i?{...x,asistio:e.target.checked,motivo_ausencia:'',ausencia_parcial:false}:x))}/>
-                  <div className="flex-1"><div className={`text-sm font-medium ${a.asistio?'':'text-slate-400 line-through'}`}>{a.nombre}{a.es_adicional&&<span className="ml-1 text-xs text-amber-600">★ Adicional</span>}</div><div className="text-xs text-slate-400">{a.cargo_es}</div></div>
-                  {a.asistio&&<span className="text-xs text-emerald-600">{horasReal.toFixed(1)}h</span>}
-                  {a.es_adicional&&<button className="text-rose-400 text-xs" onClick={()=>setAsistencia(arr=>arr.filter((_,j)=>j!==i))}>✕</button>}
+            {asistencia.map(a=>(
+              <div key={a.personal_id} className={`p-3 border rounded-lg ${a.asistio?'border-slate-200':'border-rose-200 bg-rose-50'}`}>
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div className="flex-1 min-w-0">
+                    <div className={`text-sm font-medium ${a.asistio?'':'text-slate-400 line-through'}`}>{a.nombre}</div>
+                    <div className="text-xs text-slate-400">{a.cargo_es}{a.actividad_es?` · ${a.actividad_es}`:''}</div>
+                    {a.cambioActividad&&<div className="text-xs text-blue-600 mt-0.5">🔄 Cambio de actividad</div>}
+                    {!a.asistio&&a.motivo_ausencia&&<div className="text-xs text-rose-600 mt-0.5">Motivo: {a.motivo_ausencia}</div>}
+                    {!a.asistio&&!a.motivo_ausencia&&<div className="text-xs text-rose-500 mt-0.5">Sin justificación</div>}
+                    {a.novedad&&<div className="text-xs text-slate-500 mt-0.5">Obs.: {a.novedad}</div>}
+                  </div>
+                  <span className={`badge ${a.asistio?'bg-emerald-100 text-emerald-700':'bg-rose-100 text-rose-700'}`}>{a.asistio?`Asistió · ${horasReal.toFixed(1)}h`:'No asistió'}</span>
                 </div>
-                {!a.asistio&&(
-                  <div className="flex gap-2 flex-wrap ml-6">
-                    <select className="select text-xs w-auto" value={a.motivo_ausencia} onChange={e=>setAsistencia(arr=>arr.map((x,j)=>j===i?{...x,motivo_ausencia:e.target.value}:x))}>
-                      <option value="">— Motivo —</option>
-                      <option value="injustificada">Injustificada</option>
-                      <option value="incapacidad">Incapacidad</option>
-                      <option value="permiso">Permiso</option>
-                    </select>
-                    <label className="flex items-center gap-1 text-xs cursor-pointer">
-                      <input type="checkbox" checked={a.ausencia_parcial} onChange={e=>setAsistencia(arr=>arr.map((x,j)=>j===i?{...x,ausencia_parcial:e.target.checked}:x))}/>
-                      Ausencia parcial
-                    </label>
-                    {a.ausencia_parcial&&<>
-                      <input type="time" className="input text-xs w-24" value={a.hora_ausencia_ini} onChange={e=>setAsistencia(arr=>arr.map((x,j)=>j===i?{...x,hora_ausencia_ini:e.target.value}:x))} placeholder="Desde"/>
-                      <input type="time" className="input text-xs w-24" value={a.hora_ausencia_fin} onChange={e=>setAsistencia(arr=>arr.map((x,j)=>j===i?{...x,hora_ausencia_fin:e.target.value}:x))} placeholder="Hasta"/>
-                    </>}
-                  </div>
-                )}
-                {a.asistio&&(
-                  <div className="flex gap-2 flex-wrap ml-6">
-                    <label className="flex items-center gap-1 text-xs cursor-pointer">
-                      <input type="checkbox" checked={a.jornada_parcial} onChange={e=>setAsistencia(arr=>arr.map((x,j)=>j===i?{...x,jornada_parcial:e.target.checked}:x))}/>
-                      Jornada parcial
-                    </label>
-                    {a.jornada_parcial&&<>
-                      <input type="time" className="input text-xs w-24" value={a.hora_jornada_ini} onChange={e=>setAsistencia(arr=>arr.map((x,j)=>j===i?{...x,hora_jornada_ini:e.target.value}:x))} placeholder="Entrada"/>
-                      <input type="time" className="input text-xs w-24" value={a.hora_jornada_fin} onChange={e=>setAsistencia(arr=>arr.map((x,j)=>j===i?{...x,hora_jornada_fin:e.target.value}:x))} placeholder="Salida"/>
-                    </>}
-                  </div>
-                )}
               </div>
             ))}
-          </div>
-          {!asistencia.length&&<p className="text-sm text-slate-500">Sin personal planeado para este día.</p>}
-          <div>
-            <label className="label text-xs">+ Agregar personal adicional</label>
-            <select className="select text-sm" value="" onChange={e=>{
-              if(!e.target.value) return;
-              const p=catalogs?.personal.find(x=>x.id===e.target.value);
-              if(!p||asistencia.some(a=>a.personal_id===p.id)) return;
-              setAsistencia(arr=>[...arr,{personal_id:p.id,documento_personal:p.documento,nombre:p.nombre,cargo_es:p.cargo_es,asistio:true,motivo_ausencia:'',ausencia_parcial:false,hora_ausencia_ini:'',hora_ausencia_fin:'',jornada_parcial:false,hora_jornada_ini:'',hora_jornada_fin:'',es_adicional:true}]);
-            }}>
-              <option value="">— Seleccionar personal —</option>
-              {(catalogs?.personal||[]).filter(p=>p.activo!==false&&!asistencia.some(a=>a.personal_id===p.id)).map(p=><option key={p.id} value={p.id}>{p.nombre} — {p.cargo_es}</option>)}
-            </select>
           </div>
           <div className="flex gap-2"><button className="btn-secondary" onClick={()=>setStep(3)}>← Anterior</button><button className="btn-primary" onClick={()=>setStep(5)}>Siguiente →</button></div>
         </div>
@@ -3946,6 +4734,19 @@ function CatMgr({title,table,nameField,fields,rows,onChanged,showToast}:{
   const activos=rows.filter(r=>r.activo!==false).length;
   const inactivos=rows.filter(r=>r.activo===false).length;
 
+  function downloadExcel(){
+    const data=rows.map(r=>{
+      const o:Record<string,unknown>={};
+      fields.forEach(f=>{ o[f.n]=r[f.n]??''; });
+      o.activo=r.activo!==false;
+      return o;
+    });
+    const ws=XLSX.utils.json_to_sheet(data);
+    const wb=XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb,ws,table.slice(0,31));
+    XLSX.writeFile(wb,`${table}.xlsx`);
+  }
+
   return(
     <div className="card p-4">
       <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
@@ -3953,9 +4754,12 @@ function CatMgr({title,table,nameField,fields,rows,onChanged,showToast}:{
           <h3 className="font-bold text-[#003b7a]">{title}</h3>
           <div className="text-xs text-slate-500">{activos} activos · {inactivos} inactivos · {rows.length} total</div>
         </div>
-        <label className="btn-secondary cursor-pointer text-xs">📥 Cargar Excel
-          <input type="file" accept=".xlsx,.xls,.csv" hidden onChange={e=>{const f=e.target.files?.[0];if(f)loadExcel(f);e.currentTarget.value='';}}/>
-        </label>
+        <div className="flex gap-2">
+          <button className="btn-secondary text-xs" disabled={!rows.length} onClick={downloadExcel}>📤 Descargar catálogo</button>
+          <label className="btn-secondary cursor-pointer text-xs">📥 Cargar Excel
+            <input type="file" accept=".xlsx,.xls,.csv" hidden onChange={e=>{const f=e.target.files?.[0];if(f)loadExcel(f);e.currentTarget.value='';}}/>
+          </label>
+        </div>
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 mb-2">

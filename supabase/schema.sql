@@ -202,6 +202,11 @@ create table if not exists public.actividades_programadas (
 );
 
 -- FIX ERROR 1: unique constraint = sin bloqueos de concurrencia
+-- El unique incluye actividad_programada_id: bloquea el duplicado real (misma
+-- persona repetida en la MISMA actividad) pero permite que una persona que es
+-- líder y personal a la vez (ej. Profesional SIG) se repita entre distintas
+-- actividades del mismo día/técnico (control de "una sola actividad" queda a
+-- cargo del frontend, exceptuando a esas personas — ver app/page.tsx save()).
 create table if not exists public.personal_asignado (
   id                      uuid primary key default gen_random_uuid(),
   programacion_id         uuid not null references public.programaciones(id) on delete cascade,
@@ -211,7 +216,7 @@ create table if not exists public.personal_asignado (
   personal_id             uuid not null references public.personal(id),
   documento_personal      text not null,
   created_at              timestamptz default now(),
-  unique (fecha, documento_personal, usuario_id)
+  unique (fecha, documento_personal, usuario_id, actividad_programada_id)
 );
 
 -- ============================================================
