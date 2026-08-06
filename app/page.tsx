@@ -53,6 +53,15 @@ function today():string {
   return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 }
 function gid():string { return Math.random().toString(36).slice(2)+Date.now().toString(36); }
+// Un proxy delante de la API de Supabase devuelve, para una url GET exacta ya vista antes, la
+// misma respuesta vieja (confirmado con fecha/actividad_id/reporte_id repetidos) — no varía por
+// Authorization ni respeta `Cache-Control` del cliente. Un valor fijo agregado a la url (ej.
+// .order('id')) solo pospone el problema: la primera vez que carga una pantalla ANTES de guardar
+// nada esa url también queda cacheada vacía. Se necesita un filtro que cambie en cada llamada —
+// PostgREST no ignora parámetros desconocidos (los intenta parsear como filtro de columna y
+// responde 400), así que se usa un filtro válido sobre `created_at` que siempre es verdadero
+// (nunca hay filas con fecha de creación futura) pero cuyo valor cambia cada milisegundo.
+function noCacheTs():string { return new Date(Date.now()+86400000).toISOString(); }
 function sem(p:number):string { return p>=70?'🟢':p>=50?'🟡':'🔴'; }
 
 // ── Traducción ES→ZH para el "Reporte personal diario" (Planear → Excel día) ──
@@ -1234,9 +1243,11 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false}:{
       setEstado(prog.estado as 'nuevo'|'borrador'|'enviado');
       setProgId(prog.id as string);
       setLoadedUpdatedAt(prog.updated_at as string||null);
-      const{data:acts}=await supabase.from('actividades_programadas').select('*').eq('programacion_id',prog.id);
+      // noCacheTs(): esta misma consulta se repite justo después de "Guardar borrador" — ver
+      // comentario en la función noCacheTs().
+      const{data:acts}=await supabase.from('actividades_programadas').select('*').eq('programacion_id',prog.id).lte('created_at',noCacheTs());
       if(acts?.length){
-        const{data:pa}=await supabase.from('personal_asignado').select('*').eq('programacion_id',prog.id);
+        const{data:pa}=await supabase.from('personal_asignado').select('*').eq('programacion_id',prog.id).lte('created_at',noCacheTs());
         setActividades((acts||[]).map((a:Record<string,unknown>)=>({
           uid:gid(), especialidad_id:(a.especialidad_id as string)||'', actividad_id:(a.actividad_id as string)||'',
           area_id:(a.area_id as string)||'', areas_adicionales:(a.areas_adicionales as string[])||[],
@@ -1298,7 +1309,9 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false}:{
       if(pe||!prog) throw new Error(pe?.message||'Error');
       // Guardamos las actividades nuevas ANTES de borrar las anteriores: si algo falla a mitad
       // de camino (ej. personal duplicado entre actividades), lo ya guardado no se pierde.
-      const{data:oldActs}=await supabase.from('actividades_programadas').select('id').eq('programacion_id',prog.id);
+      // noCacheTs(): sin esto, un guardado repetido el mismo día puede leer [] cacheado aquí y
+      // dejar huérfanas las actividades viejas que este guardado debería reemplazar.
+      const{data:oldActs}=await supabase.from('actividades_programadas').select('id').eq('programacion_id',prog.id).lte('created_at',noCacheTs());
       const oldActIds=(oldActs||[]).map(a=>a.id as string);
       for(const act of actividades){
         const{data:aR,error:ae}=await supabase.from('actividades_programadas').insert({
@@ -1895,21 +1908,18 @@ function AsistenciaModule({user,catalogs,showToast,setView}:{
       // Ya no se limita a "mis propias actividades": se carga por especialidad (o todas), sin
       // importar quién las planeó, para que cualquiera pueda reportar la asistencia de un
       // compañero que no pueda hacerlo ese día.
-      let qActs=supabase.from('actividades_programadas').select('*').eq('fecha',fecha);
+      // noCacheTs() en todo lo de abajo: ver comentario en la función — mismo problema de cacheo
+      // de GET aplica a actividades_programadas y personal_asignado, no solo a asistencia_real.
+      let qActs=supabase.from('actividades_programadas').select('*').eq('fecha',fecha).lte('created_at',noCacheTs());
       if(espIdsScope) qActs=qActs.in('especialidad_id',espIdsScope);
       const{data:acts}=await qActs;
       const actsArr=(acts||[]) as Record<string,unknown>[];
       if(!actsArr.length){ setGrupos([]); setLoading(false); return; }
       const actIds=actsArr.map(a=>a.id as string);
       const[{data:pa},{data:asistExist},{data:todasActs}]=await Promise.all([
-        supabase.from('personal_asignado').select('*').in('actividad_programada_id',actIds),
-        // El .order('id') no cambia el resultado, pero es necesario: sin él, un proxy delante de
-        // la API de Supabase devuelve una respuesta vieja cacheada por url exacta para esta
-        // combinación de filtros (confirmado con fecha+actividad_id+reporte_id repetidos) — con
-        // cualquier parámetro extra válido en la url dejar de repetirse esa url exacta alcanza
-        // para evitarlo. Sin esto, recargar después de guardar mostraba la asistencia vieja.
-        supabase.from('asistencia_real').select('*').eq('fecha',fecha).in('actividad_id',actIds).is('reporte_id',null).order('id'),
-        supabase.from('actividades_programadas').select('*').eq('fecha',fecha),
+        supabase.from('personal_asignado').select('*').in('actividad_programada_id',actIds).lte('created_at',noCacheTs()),
+        supabase.from('asistencia_real').select('*').eq('fecha',fecha).in('actividad_id',actIds).is('reporte_id',null).lte('created_at',noCacheTs()),
+        supabase.from('actividades_programadas').select('*').eq('fecha',fecha).lte('created_at',noCacheTs()),
       ]);
       setActsDelDia((todasActs||[]) as Record<string,unknown>[]);
       const paArr=(pa||[]) as Record<string,unknown>[];
@@ -2030,10 +2040,10 @@ function AsistenciaModule({user,catalogs,showToast,setView}:{
       // para estas mismas actividades, este guardado lo reemplaza en vez de duplicarlo — necesario
       // ahora que cualquiera puede reportar la especialidad de otro.
       const actIdsScope=grupos.map(g=>g.actividad_programada_id);
-      // .order('id'): ver comentario en load() — sin esto esta lectura puede devolver [] cacheado
-      // y dejar huérfanas las filas viejas que se supone reemplaza este guardado.
+      // noCacheTs(): sin esto esta lectura puede devolver [] cacheado y dejar huérfanas las
+      // filas viejas que se supone reemplaza este guardado.
       const{data:existentes}=actIdsScope.length?await supabase.from('asistencia_real').select('id')
-        .eq('fecha',fecha).in('actividad_id',actIdsScope).is('reporte_id',null).order('id'):{data:[]};
+        .eq('fecha',fecha).in('actividad_id',actIdsScope).is('reporte_id',null).lte('created_at',noCacheTs()):{data:[]};
       const idsAnteriores=(existentes||[]).map(r=>r.id as string);
       // Insertamos primero las filas nuevas; solo si el insert completo tiene éxito borramos las
       // anteriores (mismo patrón seguro que Planeación — ver incidente de memoria).
@@ -2057,13 +2067,12 @@ function AsistenciaModule({user,catalogs,showToast,setView}:{
   }
 
   async function fetchAsistenciaDia(){
-    const{data:acts,error:actsErr}=await supabase.from('actividades_programadas').select('*').eq('fecha',fecha);
+    const{data:acts,error:actsErr}=await supabase.from('actividades_programadas').select('*').eq('fecha',fecha).lte('created_at',noCacheTs());
     if(actsErr){ showToast('err',`Error cargando actividades: ${actsErr.message}`); return null; }
     const actsArr=(acts||[]) as Record<string,unknown>[];
     // No se corta si no hay nada planeado ese día: la matriz siempre muestra el catálogo completo
     // de actividades (en blanco donde no hubo planeación), así que se sigue de largo con 0 actos.
-    // .order('id'): ver comentario en load() — evita servir una respuesta vieja cacheada.
-    const{data:asist,error:asistErr}=await supabase.from('asistencia_real').select('*').eq('fecha',fecha).order('id');
+    const{data:asist,error:asistErr}=await supabase.from('asistencia_real').select('*').eq('fecha',fecha).lte('created_at',noCacheTs());
     if(asistErr){ showToast('err',`Error cargando asistencia: ${asistErr.message}`); return null; }
     const asistArr=(asist||[]) as Record<string,unknown>[];
     const personalIds=[...new Set(asistArr.map(a=>a.personal_id as string).filter(Boolean))];
@@ -2213,14 +2222,12 @@ function ReporteModule({user,catalogs,maquinaria,configActs,showToast,setView}:{
       const espIdsArr=espName&&catalogs?catalogs.especialidades_actividades.filter(e=>(e.especialidad_es||'').trim().toLowerCase()===espName).map(e=>e.id):[espId];
       const espIds=new Set(espIdsArr.length?espIdsArr:[espId]);
       const{data:actsEsp}=await supabase.from('actividades_programadas').select('id,especialidad_id,actividad_id,lider_id')
-        .eq('fecha',fecha).in('especialidad_id',espIdsArr.length?espIdsArr:[espId]);
+        .eq('fecha',fecha).in('especialidad_id',espIdsArr.length?espIdsArr:[espId]).lte('created_at',noCacheTs());
       const actsEspArr=(actsEsp||[]) as Record<string,unknown>[];
       if(!actsEspArr.length){ setAsistencia([]); return; }
       const actIdsEsp=actsEspArr.map(a=>a.id as string);
-      // .order('id'): ver comentario en load() de AsistenciaModule — evita servir una respuesta
-      // vieja cacheada.
       const{data:asistRows}=await supabase.from('asistencia_real').select('*')
-        .eq('fecha',fecha).in('actividad_id',actIdsEsp).is('reporte_id',null).order('id');
+        .eq('fecha',fecha).in('actividad_id',actIdsEsp).is('reporte_id',null).lte('created_at',noCacheTs());
       const rows=(asistRows||[]) as Record<string,unknown>[];
       if(!rows.length){ setAsistencia([]); return; }
       const actMap:Record<string,{especialidad_id:string;actividad_id:string}>={};
@@ -2234,7 +2241,7 @@ function ReporteModule({user,catalogs,maquinaria,configActs,showToast,setView}:{
       const personalIds=[...new Set(filtered.map(r=>r.personal_id as string))];
       const[{data:pers},{data:paOrig}]=await Promise.all([
         personalIds.length?supabase.from('personal').select('id,nombre,cargo_es').in('id',personalIds):Promise.resolve({data:[]}),
-        docs.length?supabase.from('personal_asignado').select('documento_personal,actividad_programada_id').eq('fecha',fecha).in('documento_personal',docs):Promise.resolve({data:[]}),
+        docs.length?supabase.from('personal_asignado').select('documento_personal,actividad_programada_id').eq('fecha',fecha).in('documento_personal',docs).lte('created_at',noCacheTs()):Promise.resolve({data:[]}),
       ]);
       let personalMap:Record<string,{nombre:string;cargo_es:string}>={};
       (pers||[]).forEach((p:Record<string,unknown>)=>{personalMap[p.id as string]={nombre:p.nombre as string,cargo_es:p.cargo_es as string};});
@@ -2322,7 +2329,9 @@ function ReporteModule({user,catalogs,maquinaria,configActs,showToast,setView}:{
       const espRow=catalogs?.especialidades_actividades.find(e=>e.id===espId);
       const espName=(espRow?.especialidad_es||'').trim().toLowerCase();
       const espIdsChk=espName&&catalogs?catalogs.especialidades_actividades.filter(e=>(e.especialidad_es||'').trim().toLowerCase()===espName).map(e=>e.id):[espId];
-      const{count}=await supabase.from('actividades_programadas').select('id',{count:'exact',head:true}).eq('fecha',fecha).in('especialidad_id',espIdsChk.length?espIdsChk:[espId]);
+      // noCacheTs(): aquí importa doble — si sirve un count viejo de 0, dejaría enviar el reporte
+      // sin haber completado Asistencia.
+      const{count}=await supabase.from('actividades_programadas').select('id',{count:'exact',head:true}).eq('fecha',fecha).in('especialidad_id',espIdsChk.length?espIdsChk:[espId]).lte('created_at',noCacheTs());
       if((count||0)>0){
         showToast('err','Hay actividades planeadas sin asistencia registrada. Completa "Asistencia" primero.');
         return;
