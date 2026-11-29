@@ -5363,6 +5363,14 @@ function ConfigActModule({user,configActs,catalogs,onRefresh,showToast}:{
 }
 
 // ── USUARIOS ──────────────────────────────────────────────────────
+// Llama a /api/admin con el token de la sesión: la ruta solo atiende a administradores.
+async function adminApi(body:Record<string,unknown>):Promise<{ok:boolean;error?:string}>{
+  const{data:{session}}=await supabase.auth.getSession();
+  if(!session) return {ok:false,error:'Tu sesión venció. Vuelve a iniciar sesión.'};
+  const r=await fetch('/api/admin',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${session.access_token}`},body:JSON.stringify(body)});
+  try{ return await r.json() as {ok:boolean;error?:string}; }catch{ return {ok:false,error:`Error del servidor (${r.status})`}; }
+}
+
 function UsuariosModule({showToast}:{showToast:(k:'ok'|'err'|'info',m:string)=>void}){
   const[users,setUsers]=useState<Profile[]>([]);
   const[form,setForm]=useState({nombre:'',correo:'',clave:'',rol:'tecnico' as UserRole,especialidad_id:''});
@@ -5380,8 +5388,7 @@ function UsuariosModule({showToast}:{showToast:(k:'ok'|'err'|'info',m:string)=>v
     if(form.clave.length<8){showToast('err','La clave debe tener mínimo 8 caracteres');return;}
     setBusy(true);
     try{
-      const r=await fetch('/api/admin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'createUser',email:form.correo,password:form.clave,nombre:form.nombre,rol:form.rol,especialidad_id:form.especialidad_id})});
-      const d=await r.json() as {ok:boolean;error?:string};
+      const d=await adminApi({action:'createUser',email:form.correo,password:form.clave,nombre:form.nombre,rol:form.rol,especialidad_id:form.especialidad_id});
       if(!d.ok) throw new Error(d.error||'Error al crear usuario');
       showToast('ok','Usuario creado ✓');
       setForm({nombre:'',correo:'',clave:'',rol:'tecnico',especialidad_id:''});
@@ -5392,14 +5399,16 @@ function UsuariosModule({showToast}:{showToast:(k:'ok'|'err'|'info',m:string)=>v
 
   async function toggleActivo(u:Profile){
     if(!window.confirm(`¿${!u.activo?'Activar':'Desactivar'} a ${u.nombre}?\n${u.activo?'El usuario no podrá ingresar a la app.':''}`)) return;
-    await supabase.from('profiles').update({activo:!u.activo,updated_at:new Date().toISOString()}).eq('id',u.id);
+    const{error}=await supabase.from('profiles').update({activo:!u.activo,updated_at:new Date().toISOString()}).eq('id',u.id);
+    if(error){showToast('err','No se pudo cambiar: '+error.message);return;}
     showToast('ok',!u.activo?`${u.nombre} activado`:`${u.nombre} desactivado`);
     loadUsers();
   }
 
   async function cambiarRol(u:Profile,rol:string){
     if(!window.confirm(`¿Cambiar el rol de ${u.nombre} a "${rol}"?`)) return;
-    await supabase.from('profiles').update({rol,updated_at:new Date().toISOString()}).eq('id',u.id);
+    const{error}=await supabase.from('profiles').update({rol,updated_at:new Date().toISOString()}).eq('id',u.id);
+    if(error){showToast('err','No se pudo cambiar el rol: '+error.message);return;}
     showToast('ok','Rol actualizado'); loadUsers();
   }
 
@@ -5407,8 +5416,7 @@ function UsuariosModule({showToast}:{showToast:(k:'ok'|'err'|'info',m:string)=>v
     if(!window.confirm(`⚠️ ¿ELIMINAR al usuario ${u.nombre}?\n\nEsto eliminará su acceso. Sus reportes se mantienen.`)) return;
     setBusy(true);
     try{
-      const r=await fetch('/api/admin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'deleteUser',user_id:u.id})});
-      const d=await r.json() as {ok:boolean;error?:string};
+      const d=await adminApi({action:'deleteUser',user_id:u.id});
       if(!d.ok) throw new Error(d.error||'Error');
       showToast('ok','Usuario eliminado'); loadUsers();
     } catch(e:unknown){ showToast('err',(e as Error)?.message||'Error'); }
