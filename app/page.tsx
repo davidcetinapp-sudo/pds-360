@@ -303,44 +303,84 @@ function buildReporteDiarioSheet(
   if(ordenCargos.length) bordeRango(ws,footerFirstRow,1,ws.rowCount,4);
 }
 
+// ── REPORTE DIARIO DE DISTRIBUCIÓN DEL PERSONAL (Asistencia → Excel / PDF día) ──────────────
+// Reglas de conteo (pedidas por la obra):
+//  · Cada persona aparece en TODAS las actividades en las que estuvo ese día (p. ej. un líder que
+//    supervisa 3 actividades sale en las 3), pero en los TOTALES cuenta UNA sola vez.
+//  · Debajo se listan las personas que estuvieron en más de una actividad, para que los números
+//    se entiendan.
+//  · Quien no vino va en una fila "NO ASISTIÓ", con el motivo (permiso, incapacidad, sin justificación…).
+//    Si alguien quedó marcado ausente en una actividad pero presente en otra, cuenta como presente.
+//  · Columnas: los 15 cargos del formato del cliente + una columna por cada cargo adicional que
+//    exista en los catálogos de personal o de líderes (queda fija mientras ese cargo exista).
+
 interface AsistMatrizFila {
   especialidadDisplay:string; liderDisplay:string; actividad_es:string; ubicacion:string;
   supervisorDisplay:string; counts:Record<string,string[]>; total:number;
 }
-
-// El total general de cada columna de cargo NO es la suma directa de lo que muestra cada fila:
-// una misma persona (ej. un líder que supervisa dos actividades el mismo día) puede aparecer en
-// varias filas y solo debe contar UNA vez en el total. Se deduplica por documento.
-function totalUnicoPorCargo(filas:AsistMatrizFila[], key:string):number{
-  const docs=new Set<string>();
-  filas.forEach(f=>(f.counts[key]||[]).forEach(doc=>docs.add(doc)));
-  return docs.size;
-}
-function totalUnicoGeneral(filas:AsistMatrizFila[]):number{
-  return MATRIZ_ASISTENCIA_KEYS.reduce((s,k)=>s+totalUnicoPorCargo(filas,k),0);
+interface CargosMatriz { nombres:string[]; keys:string[] }
+interface ReporteAsistDia {
+  cargos:CargosMatriz;
+  filas:AsistMatrizFila[];            // una por actividad (con y sin planeación)
+  ausentes:AsistMatrizFila;           // fila "NO ASISTIÓ"
+  motivos:Record<string,number>;      // ausencias por motivo
+  repetidos:{nombre:string;veces:number}[];
+  totalesPorCargo:Record<string,number>; // presentes, sin duplicar
+  asistieron:number; noAsistieron:number; personalCatalogo:number; sinRegistrar:number;
 }
 
-// Arma las filas del "Reporte de distribución diaria del personal" (Asistencia → día completo,
-// cross-usuario). La base es SIEMPRE el catálogo completo de especialidades_actividades (todas las
-// actividades activas, agrupadas por especialidad) — no solo lo planeado ese día — para que el
-// reporte muestre siempre el universo completo (hoy ~60 actividades / 7 especialidades) y crezca
-// solo si el catálogo crece. Por cada actividad de catálogo se busca si alguien la planeó ese día:
-// sin planeación → fila con supervisor/ubicación en blanco y conteos en 0; con una planeación →
-// sus datos reales; con varias (dos supervisores/grupos distintos el mismo día haciendo la MISMA
-// actividad) → se duplica la fila, una por cada supervisor, con su propio equipo y conteos. Solo
-// se cuenta personal con asistio=true. Compartida por el Excel y el PDF.
-function buildAsistMatrizFilas(
+function motivoCategoria(m:string|null|undefined):string{
+  const t=(m||'').trim();
+  if(!t) return 'Sin justificación';
+  if(/^permiso/i.test(t)) return 'Permiso';
+  if(/incapac|m[eé]dic/i.test(t)) return 'Incapacidad';
+  if(/calamidad/i.test(t)) return 'Calamidad';
+  if(/vacacion/i.test(t)) return 'Vacaciones';
+  return 'Otro motivo';
+}
+
+function cargosMatriz(catalogs:Catalogs, cargosDelDia:string[]):CargosMatriz{
+  const nombres=[...MATRIZ_ASISTENCIA_CARGOS];
+  const keys=[...MATRIZ_ASISTENCIA_KEYS];
+  const extras=new Map<string,string>();
+  const agregar=(c:string)=>{ const t=(c||'').trim(); if(!t) return; const k=matrizKey(t); if(!keys.includes(k)&&!extras.has(k)) extras.set(k,t); };
+  (catalogs.personal||[]).filter(p=>p.activo!==false).forEach(p=>agregar(p.cargo_es));
+  (catalogs.lideres||[]).filter(l=>l.activo!==false).forEach(l=>agregar(l.cargo_es));
+  cargosDelDia.forEach(agregar);
+  [...extras.entries()].sort((a,b)=>a[1].localeCompare(b[1],'es')).forEach(([k,n])=>{keys.push(k);nombres.push(n);});
+  return {nombres,keys};
+}
+
+function buildReporteAsistDia(
   actsDia:Record<string,unknown>[],
   asist:Record<string,unknown>[],
   personalMap:Record<string,{nombre:string;cargo_es:string}>,
   catalogs:Catalogs,
-):AsistMatrizFila[]{
-  const porActividadProgramada=new Map<string,Record<string,unknown>[]>();
+):ReporteAsistDia{
+  const lideres=catalogs.lideres||[];
+  const persCat=catalogs.personal||[];
+  const infoDe=(a:Record<string,unknown>)=>{
+    const doc=a.documento_personal as string;
+    const p=personalMap[a.personal_id as string];
+    const l=lideres.find(x=>x.documento===doc);
+    const c=persCat.find(x=>x.documento===doc);
+    return {doc,nombre:p?.nombre||l?.nombre||c?.nombre||doc,cargo:p?.cargo_es||l?.cargo_es||c?.cargo_es||'Sin cargo'};
+  };
+  const cargos=cargosMatriz(catalogs,asist.map(a=>infoDe(a).cargo));
+  const keyCargo=(cargo:string)=>matrizKey(cargo);
+
+  // Presentes por actividad programada (sin repetir a la misma persona dentro de una actividad).
+  const presentesPorAct=new Map<string,Map<string,Record<string,unknown>>>();
+  const vecesPresente=new Map<string,number>();
   asist.filter(a=>a.asistio).forEach(a=>{
     const actId=a.actividad_id as string; if(!actId) return;
-    if(!porActividadProgramada.has(actId)) porActividadProgramada.set(actId,[]);
-    porActividadProgramada.get(actId)!.push(a);
+    const doc=a.documento_personal as string;
+    if(!presentesPorAct.has(actId)) presentesPorAct.set(actId,new Map());
+    const m=presentesPorAct.get(actId)!;
+    if(!m.has(doc)){ m.set(doc,a); vecesPresente.set(doc,(vecesPresente.get(doc)||0)+1); }
   });
+  const presentes=new Set(vecesPresente.keys());
+
   const instanciasPorCatalogo=new Map<string,Record<string,unknown>[]>();
   actsDia.forEach(a=>{
     const catId=a.actividad_id as string;
@@ -353,9 +393,7 @@ function buildAsistMatrizFilas(
   const filas:AsistMatrizFila[]=[];
   catalogo.forEach(cat=>{
     const zh=zhEspecialidad(cat.especialidad_es);
-    // LIDER y ESPECIALIDAD: organización FIJA por especialidad (ver ESPECIALIDAD_LIDER_ESTATICO),
-    // igual al documento de Notas — NO cambia con la planeación del día. Quién realmente lideró
-    // y asistió a CADA actividad puntual ese día va en la columna Supervisor, más abajo.
+    // LIDER y ESPECIALIDAD: organización fija por especialidad. Quién lideró CADA actividad ese día va en Supervisor.
     const especialidadDisplay=zh?`${cat.especialidad_es.toUpperCase()} / ${zh}`:cat.especialidad_es.toUpperCase();
     const liderDisplay=liderEstaticoEspecialidad(cat.especialidad_es);
     const instancias=instanciasPorCatalogo.get(cat.id)||[];
@@ -367,64 +405,77 @@ function buildAsistMatrizFilas(
       const areaRow=catalogs.areas.find(ar=>ar.id===inst.area_id as string);
       const areasAdic=((inst.areas_adicionales as string[])||[]).map(id=>catalogs.areas.find(ar=>ar.id===id)?.area_es||id);
       const ubicacion=areasAdic.length?`${areaRow?.area_es||''} + ${areasAdic.join(', ')}`:(areaRow?.area_es||'');
-      // Supervisor de ESTA actividad puntual: el líder real asignado ese día (puede ser distinto
-      // del líder fijo de la especialidad), mostrado como Nombre / Cargo / 中文 — no un conteo.
-      // Solo se muestra si ese líder efectivamente asistió; si no, la celda queda en blanco.
-      const liderInstancia=catalogs.lideres.find(l=>l.id===inst.lider_id as string);
-      const presentes=porActividadProgramada.get(inst.id as string)||[];
-      const liderAsistio=!!liderInstancia&&presentes.some(p=>p.documento_personal as string===liderInstancia.documento);
+      const liderInstancia=lideres.find(l=>l.id===inst.lider_id as string);
+      const enAct=presentesPorAct.get(inst.id as string)||new Map<string,Record<string,unknown>>();
+      const liderAsistio=!!liderInstancia&&enAct.has(liderInstancia.documento);
       const liderInstZh=liderInstancia?zhCargo(liderInstancia.cargo_es):'';
       const supervisorDisplay=liderAsistio&&liderInstancia
         ?`${liderInstancia.nombre} / ${liderInstancia.cargo_es}${liderInstZh?(' / '+liderInstZh):''}`:'';
-      // El supervisor de esta actividad TAMBIÉN cuenta bajo su propio cargo (además de aparecer
-      // en la columna Supervisor con su nombre) — así el conteo por cargo de la fila queda
-      // completo. Lo que NO se duplica es el total general (ver totalUnicoPorCargo más abajo).
       const counts:Record<string,string[]>={};
-      presentes.forEach(p=>{
-        // Los líderes no siempre tienen fila en `personal` (personal_id queda null) — se resuelve
-        // el cargo por documento contra el catálogo de líderes.
-        const cargo=personalMap[p.personal_id as string]?.cargo_es
-          ||catalogs.lideres.find(l=>l.documento===p.documento_personal as string)?.cargo_es||'';
-        const nk=matrizKey(cargo);
-        if(!MATRIZ_ASISTENCIA_KEYS.includes(nk)) return;
-        if(!counts[nk]) counts[nk]=[];
-        counts[nk].push(p.documento_personal as string);
+      enAct.forEach(a=>{
+        const k=keyCargo(infoDe(a).cargo);
+        if(!counts[k]) counts[k]=[];
+        counts[k].push(a.documento_personal as string);
       });
       const total=Object.values(counts).reduce((s,arr)=>s+arr.length,0);
       filas.push({especialidadDisplay,liderDisplay,actividad_es:cat.actividad_es,ubicacion,supervisorDisplay,counts,total});
     });
   });
-  return filas;
+
+  // Ausentes: marcados "no asistió" y no presentes en ninguna otra actividad. Una vez por persona.
+  const ausCounts:Record<string,string[]>={};
+  const motivos:Record<string,number>={};
+  const yaAusente=new Set<string>();
+  asist.filter(a=>!a.asistio).forEach(a=>{
+    const {doc,cargo}=infoDe(a);
+    if(presentes.has(doc)||yaAusente.has(doc)) return;
+    yaAusente.add(doc);
+    const k=keyCargo(cargo);
+    if(!ausCounts[k]) ausCounts[k]=[];
+    ausCounts[k].push(doc);
+    const cat=motivoCategoria(a.motivo_ausencia as string);
+    motivos[cat]=(motivos[cat]||0)+1;
+  });
+  const motivosTxt=Object.entries(motivos).map(([m,n])=>`${m}: ${n}`).join(' · ');
+  const ausentes:AsistMatrizFila={especialidadDisplay:'',liderDisplay:'',actividad_es:'NO ASISTIÓ / 缺勤',ubicacion:motivosTxt,supervisorDisplay:'',counts:ausCounts,total:yaAusente.size};
+
+  const totalesPorCargo:Record<string,number>={};
+  cargos.keys.forEach(k=>{ const s=new Set<string>(); filas.forEach(f=>(f.counts[k]||[]).forEach(d=>s.add(d))); totalesPorCargo[k]=s.size; });
+
+  const repetidos=[...vecesPresente.entries()].filter(([,v])=>v>1).map(([doc,veces])=>{
+    const a=asist.find(x=>x.documento_personal===doc)!; return {nombre:infoDe(a).nombre,veces};
+  }).sort((a,b)=>b.veces-a.veces||a.nombre.localeCompare(b.nombre,'es'));
+
+  const registrados=new Set(asist.map(a=>a.documento_personal as string));
+  const activosMap=new Map<string,string>();
+  persCat.filter(p=>p.activo!==false).forEach(p=>activosMap.set(p.documento,p.documento));
+  lideres.filter(l=>l.activo!==false).forEach(l=>activosMap.set(l.documento,l.documento));
+  const activos=[...activosMap.values()].map(documento=>({documento}));
+  return {
+    cargos,filas,ausentes,motivos,repetidos,totalesPorCargo,
+    asistieron:presentes.size, noAsistieron:yaAusente.size,
+    personalCatalogo:activos.length, sinRegistrar:activos.filter(p=>!registrados.has(p.documento)).length,
+  };
 }
 
-const N_COLS_ASIST=5+MATRIZ_ASISTENCIA_CARGOS.length+1; // LIDER,ESPECIALIDAD,ACTIVIDAD,UBICACION,SUPERVISOR + 15 cargos + TOTAL
-
-const MED_BORDER:Partial<ExcelJS.Borders> = {
-  top:{style:'medium'}, left:{style:'medium'}, bottom:{style:'medium'}, right:{style:'medium'},
-};
-const CENTER_MID:Partial<ExcelJS.Alignment> = {horizontal:'center', vertical:'middle'};
 const CENTER_MID_WRAP:Partial<ExcelJS.Alignment> = {horizontal:'center', vertical:'middle', wrapText:true};
 
-// Replica el diseño EXACTO (anchos de columna, alto de fila, bordes, alineación, texto rotado en
-// los encabezados de cargo, celdas combinadas) leído directamente de
-// Notas/Reporte personal diario 01.xlsx — no un diseño propio. Columnas: LIDER, ESPECIALIDAD,
-// ACTIVIDAD, UBICACIÓN, SUPERVISOR, 15 cargos, Total (21 en total; la plantilla tiene una columna A
-// en blanco extra al inicio que aquí no se replica porque no aporta nada).
+// Formato del cliente (Notas/Reporte personal diario 01.xlsx): LIDER, ESPECIALIDAD, ACTIVIDAD,
+// UBICACIÓN, SUPERVISOR, un cargo por columna (texto rotado) y Total; bilingüe ES / 中文.
 function buildAsistenciaDiariaSheet(
-  wb:ExcelJS.Workbook, sheetName:string, filas:AsistMatrizFila[], fecha:string,
+  wb:ExcelJS.Workbook, sheetName:string, rep:ReporteAsistDia, fecha:string,
   residente:string, coordinador:string,
 ):void{
+  const {filas,cargos}=rep;
   const ws=wb.addWorksheet(sheetName);
-  const COL_LIDER=1, COL_ESP=2, COL_ACT=3, COL_UBIC=4, COL_SUP=5, COL_CARGO_INI=6, COL_TOTAL=N_COLS_ASIST;
+  const N=5+cargos.nombres.length+1;
+  const COL_LIDER=1, COL_ESP=2, COL_ACT=3, COL_UBIC=4, COL_SUP=5, COL_CARGO_INI=6, COL_TOTAL=N;
   const W_LIDER=20.8, W_ESP=16.6, W_ACT=57.9, W_UBIC=26, W_SUP=26;
   ws.columns=[
     {width:W_LIDER},{width:W_ESP},{width:W_ACT},{width:W_UBIC},{width:W_SUP},
-    ...MATRIZ_ASISTENCIA_CARGOS.map(()=>({width:5.4})),
+    ...cargos.nombres.map(()=>({width:5.4})),
     {width:11.2},
   ];
-  // Estima cuántas líneas necesita un texto al ajustarse (wrap) dentro de una columna de cierto
-  // ancho, para darle a la fila el alto real que requiere (ubicación/supervisor suelen ser largos
-  // y quedaban cortados con un alto fijo).
   function estimarLineas(valor:string, anchoCol:number):number{
     if(!valor) return 1;
     const charsPorLinea=Math.max(6,Math.round(anchoCol*1.8));
@@ -432,76 +483,58 @@ function buildAsistenciaDiariaSheet(
   }
 
   ws.addRow([]).height=16.2;
-
   const tituloRow=ws.addRow(['REPORTE DE DISTRIBUCIÓN DIARIA DEL PERSONAL / 每日人员分布报告']);
   tituloRow.height=29.4;
-  ws.mergeCells(tituloRow.number,1,tituloRow.number,11);
-  ws.getCell(tituloRow.number,12).value='FECHA / 日期';
-  ws.mergeCells(tituloRow.number,12,tituloRow.number,17);
-  ws.getCell(tituloRow.number,18).value=fecha;
-  ws.mergeCells(tituloRow.number,18,tituloRow.number,21);
-  for(let c=1;c<=N_COLS_ASIST;c++){
-    const cell=ws.getCell(tituloRow.number,c);
-    cell.font={size:22}; cell.alignment=CENTER_MID_WRAP;
-  }
-  bordeExterior(ws,tituloRow.number,1,tituloRow.number,N_COLS_ASIST,'medium');
-  ws.getCell(tituloRow.number,12).border={...ws.getCell(tituloRow.number,12).border,left:{style:'thin'}};
-  ws.getCell(tituloRow.number,18).border={...ws.getCell(tituloRow.number,18).border,left:{style:'thin'}};
+  ws.mergeCells(tituloRow.number,1,tituloRow.number,N-10);
+  ws.getCell(tituloRow.number,N-9).value='FECHA / 日期';
+  ws.mergeCells(tituloRow.number,N-9,tituloRow.number,N-4);
+  ws.getCell(tituloRow.number,N-3).value=fecha;
+  ws.mergeCells(tituloRow.number,N-3,tituloRow.number,N);
+  for(let c=1;c<=N;c++){ const cell=ws.getCell(tituloRow.number,c); cell.font={size:22}; cell.alignment=CENTER_MID_WRAP; }
+  bordeExterior(ws,tituloRow.number,1,tituloRow.number,N,'medium');
+  ws.getCell(tituloRow.number,N-9).border={...ws.getCell(tituloRow.number,N-9).border,left:{style:'thin'}};
+  ws.getCell(tituloRow.number,N-3).border={...ws.getCell(tituloRow.number,N-3).border,left:{style:'thin'}};
 
-  ws.addRow([]).height=16.2;
+  // Resumen del día
+  const resumen=ws.addRow([`Asistieron: ${rep.asistieron}   ·   No asistieron: ${rep.noAsistieron}   ·   Personal del proyecto: ${rep.personalCatalogo}   ·   Sin registrar: ${rep.sinRegistrar}`]);
+  ws.mergeCells(resumen.number,1,resumen.number,N);
+  resumen.height=20; resumen.getCell(1).font={size:12,bold:true}; resumen.getCell(1).alignment={vertical:'middle'};
 
-  const zhRow=ws.addRow(['负责人','专业','工作内容','位置','主管',...MATRIZ_ASISTENCIA_CARGOS.map(c=>zhCargo(c)),'总计']);
+  const zhRow=ws.addRow(['负责人','专业','工作内容','位置','主管',...cargos.nombres.map(c=>zhCargo(c)),'总计']);
   zhRow.height=46.8;
-  const esRow=ws.addRow(['LIDER','ESPECIALIDAD','ACTIVIDAD','UBICACIÓN','SUPERVISOR',...MATRIZ_ASISTENCIA_CARGOS,'Total']);
+  const esRow=ws.addRow(['LIDER','ESPECIALIDAD','ACTIVIDAD','UBICACIÓN','SUPERVISOR',...cargos.nombres,'Total']);
   esRow.height=93;
   [zhRow,esRow].forEach(row=>{
-    for(let c=1;c<=N_COLS_ASIST;c++){
-      // Solo los 15 cargos numéricos (columnas angostas) rotan el texto — Supervisor es texto
-      // largo (nombre/cargo) y necesita quedar horizontal como Líder/Especialidad.
+    for(let c=1;c<=N;c++){
       const esCargoNumerico=c>=COL_CARGO_INI&&c<COL_TOTAL;
       const cell=ws.getCell(row.number,c);
       cell.font={size:esCargoNumerico?10:12};
-      cell.alignment=esCargoNumerico
-        ?{horizontal:'center',vertical:'middle',wrapText:true,textRotation:90}
-        :CENTER_MID_WRAP;
+      cell.alignment=esCargoNumerico?{horizontal:'center',vertical:'middle',wrapText:true,textRotation:90}:CENTER_MID_WRAP;
     }
   });
-  bordeRango(ws,zhRow.number,1,esRow.number,N_COLS_ASIST);
-  bordeExterior(ws,zhRow.number,1,esRow.number,N_COLS_ASIST,'medium');
-  for(let c=1;c<=N_COLS_ASIST;c++) ws.getCell(esRow.number,c).border={...ws.getCell(esRow.number,c).border,bottom:{style:'medium'}};
+  bordeRango(ws,zhRow.number,1,esRow.number,N);
+  bordeExterior(ws,zhRow.number,1,esRow.number,N,'medium');
+  for(let c=1;c<=N;c++) ws.getCell(esRow.number,c).border={...ws.getCell(esRow.number,c).border,bottom:{style:'medium'}};
 
   const firstDataRow=ws.rowCount+1;
   filas.forEach(f=>{
     const row=ws.addRow([
       f.liderDisplay, f.especialidadDisplay, f.actividad_es, f.ubicacion, f.supervisorDisplay,
-      ...MATRIZ_ASISTENCIA_KEYS.map(k=>f.counts[k]?.length||''), f.total,
+      ...cargos.keys.map(k=>f.counts[k]?.length||''), f.total||'',
     ]);
-    const lineas=Math.max(
-      estimarLineas(f.ubicacion,W_UBIC), estimarLineas(f.supervisorDisplay,W_SUP),
-      estimarLineas(f.liderDisplay,W_LIDER), estimarLineas(f.especialidadDisplay,W_ESP), 1,
-    );
+    const lineas=Math.max(estimarLineas(f.ubicacion,W_UBIC),estimarLineas(f.supervisorDisplay,W_SUP),estimarLineas(f.liderDisplay,W_LIDER),estimarLineas(f.especialidadDisplay,W_ESP),1);
     row.height=Math.max(24.6,lineas*15);
-    for(let c=1;c<=N_COLS_ASIST;c++){
-      const cell=ws.getCell(row.number,c);
-      cell.alignment=c===COL_ACT?{vertical:'middle'}:CENTER_MID_WRAP;
-    }
+    for(let c=1;c<=N;c++) ws.getCell(row.number,c).alignment=c===COL_ACT?{vertical:'middle'}:CENTER_MID_WRAP;
   });
   const lastDataRow=ws.rowCount;
-  bordeRango(ws,firstDataRow,1,lastDataRow,N_COLS_ASIST);
-  bordeExterior(ws,firstDataRow,1,lastDataRow,N_COLS_ASIST,'medium');
+  bordeRango(ws,firstDataRow,1,lastDataRow,N);
+  bordeExterior(ws,firstDataRow,1,lastDataRow,N,'medium');
 
-  // Combina verticalmente celdas que se repiten en filas consecutivas, para que se vea como una
-  // sola celda (igual que el reporte en papel): líder/especialidad se repiten en TODA la
-  // especialidad (organización fija); actividad (y ubicación, si además coincide) se repiten
-  // solo cuando dos o más supervisores hacen la MISMA actividad el mismo día — así queda
-  // visualmente claro que esas filas son una sola actividad con varios equipos/supervisores.
-  // Nunca se fusionan celdas vacías.
   function mergeConsecutivos(col:number, keyEn:(i:number)=>string, esVacio?:(i:number)=>boolean){
     let inicio=0;
     for(let i=0;i<filas.length;i++){
       const esUltima=i===filas.length-1;
-      const cambia=esUltima||keyEn(i)!==keyEn(i+1);
-      if(cambia){
+      if(esUltima||keyEn(i)!==keyEn(i+1)){
         const vacia=esVacio?esVacio(i):!keyEn(i);
         if(i>inicio&&!vacia) ws.mergeCells(firstDataRow+inicio,col,firstDataRow+i,col);
         inicio=i+1;
@@ -513,21 +546,31 @@ function buildAsistenciaDiariaSheet(
   mergeConsecutivos(COL_ACT,i=>filas[i].actividad_es);
   mergeConsecutivos(COL_UBIC,i=>`${filas[i].actividad_es}||${filas[i].ubicacion}`,i=>!filas[i].ubicacion);
 
-  if(filas.length){
-    // Deduplicado por persona: alguien (ej. un líder que supervisa dos actividades) no debe
-    // contar dos veces en el total general solo por aparecer en varias filas.
-    const totalGeneral=totalUnicoGeneral(filas);
-    const totalRowNum=ws.rowCount+1;
-    ws.addRow([]);
-    ws.mergeCells(totalRowNum,COL_CARGO_INI+10,totalRowNum,COL_CARGO_INI+14); // últimos 5 cargos: "Total"
-    ws.getCell(totalRowNum,COL_CARGO_INI+10).value='Total';
-    ws.getCell(totalRowNum,COL_TOTAL).value=totalGeneral;
-    for(let c=1;c<=N_COLS_ASIST;c++){
-      const cell=ws.getCell(totalRowNum,c);
-      cell.font={bold:c===COL_TOTAL,size:c===COL_TOTAL?16:12};
-      cell.alignment=CENTER_MID;
+  // Filas finales: NO ASISTIÓ, TOTAL ASISTIERON (sin duplicar) y TOTAL REPORTADO.
+  const filaFinal=(etiqueta:string,valores:(string|number)[],total:number,fondo:string,detalle='')=>{
+    const r=ws.addRow([etiqueta,'','',detalle,'',...valores,total]);
+    ws.mergeCells(r.number,1,r.number,3);
+    ws.mergeCells(r.number,4,r.number,5);
+    r.height=26;
+    for(let c=1;c<=N;c++){
+      const cell=ws.getCell(r.number,c);
+      cell.font={bold:true,size:c===COL_TOTAL?14:11};
+      cell.alignment=c<=3?{vertical:'middle',horizontal:'left'}:CENTER_MID_WRAP;
+      cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:fondo}};
     }
-    bordeExterior(ws,totalRowNum,1,totalRowNum,N_COLS_ASIST,'medium');
+    bordeRango(ws,r.number,1,r.number,N);
+    bordeExterior(ws,r.number,1,r.number,N,'medium');
+  };
+  filaFinal('NO ASISTIÓ / 缺勤',cargos.keys.map(k=>rep.ausentes.counts[k]?.length||''),rep.noAsistieron,'FFFDECEF',rep.ausentes.ubicacion);
+  filaFinal('TOTAL ASISTIERON / 出勤总计 (cada persona una vez)',cargos.keys.map(k=>rep.totalesPorCargo[k]||''),rep.asistieron,'FFE7F5EC');
+  filaFinal('TOTAL REPORTADO / 报告总计',cargos.keys.map(k=>((rep.totalesPorCargo[k]||0)+(rep.ausentes.counts[k]?.length||0))||''),rep.asistieron+rep.noAsistieron,'FFE8F0FB');
+
+  if(rep.repetidos.length){
+    ws.addRow([]);
+    const r=ws.addRow([`Personas en más de una actividad (aparecen en cada una, pero cuentan una sola vez en los totales): ${rep.repetidos.map(x=>`${x.nombre} (${x.veces})`).join(' · ')}`]);
+    ws.mergeCells(r.number,1,r.number,N);
+    r.getCell(1).alignment={wrapText:true,vertical:'top'};
+    r.height=Math.max(20,Math.ceil(r.getCell(1).value!.toString().length/180)*15);
   }
 
   ws.addRow([]);
@@ -768,7 +811,7 @@ export default function App() {
         {view==='reporte'    &&canReporte&&<ReporteModule key={espActiva} user={u} catalogs={catalogs} maquinaria={maquinaria} configActs={configActs} showToast={showToast} setView={cambiarVista} espInicial={espActiva}/>}
         {view==='configuracion'&&<ConfiguracionHub user={u} setView={cambiarVista}/>}
         {view==='direccion'&&verDireccion(u)&&<DireccionHub user={u} setView={cambiarVista}/>}
-        {view==='aprobacion' &&canApprove&&<AprobacionModule user={u} catalogs={catalogs} configActs={configActs} showToast={showToast} onRefreshNotifs={()=>loadNotifs(u.id)}/>}
+        {view==='aprobacion' &&false&&<AprobacionModule user={u} catalogs={catalogs} configActs={configActs} showToast={showToast} onRefreshNotifs={()=>loadNotifs(u.id)}/>}
         {view==='solicitudes'&&canApprove&&<SolicitudesModule user={u} catalogs={catalogs} showToast={showToast}/>}
         {view==='dashboard'  &&canViewDashboard&&<DashboardModule key={espActiva} catalogs={catalogs} configActs={configActs} showToast={showToast} espInicial={espActiva}/>}
         {view==='informes'   &&canViewReports&&<InformesModule key={espActiva} user={u} catalogs={catalogs} configActs={configActs} maquinaria={maquinaria} showToast={showToast} espInicial={espActiva}/>}
@@ -819,7 +862,8 @@ function tabsPara(user:Profile):TabDef[]{
     {key:'reporte',    label:'Reporte',      icono:'reporte',    grupo:'dia',          show:['admin','lider','tecnico','gerencia'].includes(r)},
     {key:'dashboard',  label:'Dashboard',    icono:'avance',     grupo:'seguimiento',  show:['admin','lider','tecnico','gerencia','visualizador'].includes(r), ayuda:'Avance, metas y gráficas'},
     {key:'informes',   label:'Informes',     icono:'reporte',    grupo:'seguimiento',  show:['admin','lider','tecnico','gerencia'].includes(r), ayuda:'Excel y PDF por rango de fechas'},
-    {key:'aprobacion', label:'Aprobar',      icono:'check',      grupo:'admin',        show:['admin','lider'].includes(r), ayuda:'Revisar y aprobar los reportes del día'},
+    // Aprobar se retiró de los menús a pedido de la obra: el reporte enviado cuenta directamente.
+    {key:'aprobacion', label:'Aprobar',      icono:'check',      grupo:'admin',        show:false, ayuda:'Revisar y aprobar los reportes del día'},
     {key:'solicitudes',label:'Solicitudes',  icono:'charla',     grupo:'admin',        show:['admin','lider'].includes(r), ayuda:'Permisos para reportar días anteriores'},
     {key:'maquinaria', label:'Maquinaria',   icono:'maquina',    grupo:'admin',        show:r==='admin', ayuda:'Equipos, estado y horas'},
     {key:'config_act', label:'Config. act.', icono:'planeacion', grupo:'admin',        show:r==='admin', ayuda:'Tipo, unidad, meta y gráfica de cada actividad'},
@@ -1096,7 +1140,7 @@ function HomeScreen({user,setView,notifs,catalogs,onEntrarEsp}:{
             {tabs.some(t=>t.grupo==='admin')&&(
               <button onClick={()=>setView('configuracion')} className="card p-4 flex items-center gap-3 text-left hover:shadow-md transition">
                 <span className="grid place-items-center w-11 h-11 rounded-xl bg-marca-claro text-marca shrink-0"><Icono nombre="mas"/></span>
-                <span><span className="block font-bold text-[16px]">Configuración</span><span className="block text-[13px] text-suave">Aprobar, maquinaria, actividades, catálogos y usuarios</span></span>
+                <span><span className="block font-bold text-[16px]">Configuración</span><span className="block text-[13px] text-suave">Solicitudes, maquinaria, actividades, catálogos y usuarios</span></span>
               </button>
             )}
           </div>
@@ -1161,7 +1205,6 @@ function DireccionHub({user,setView}:{user:Profile;setView:(v:AppView)=>void}){
   const items=([
     {key:'planear',label:'Planeaciones',icono:'planeacion',ayuda:'Consultar y exportar la planeación por rango, PDF y Excel bilingüe'},
     {key:'asistencia',label:'Asistencia',icono:'asistencia',ayuda:'Todas las especialidades del día y reporte de distribución ES / 中文'},
-    {key:'aprobacion',label:'Reportes del día',icono:'reporte',ayuda:'Consolidado de los reportes enviados por especialidad'},
     {key:'informes',label:'Informes',icono:'reporte',ayuda:'Excel y PDF del proyecto por rango de fechas'},
     {key:'dashboard',label:'Dashboard',icono:'avance',ayuda:'Avance, metas, asistencia, maquinaria e incidentes'},
   ] as {key:AppView;label:string;icono:string;ayuda:string}[]).filter(t=>ok.has(t.key));
@@ -1170,7 +1213,7 @@ function DireccionHub({user,setView}:{user:Profile;setView:(v:AppView)=>void}){
 
 function ConfiguracionHub({user,setView}:{user:Profile;setView:(v:AppView)=>void}){
   const items=tabsPara(user).filter(t=>t.show&&t.grupo==='admin').map(t=>({key:t.key,label:t.key==='config_act'?'Configurar actividades':t.label,icono:t.icono,ayuda:t.ayuda||''}));
-  return <MenuFunciones titulo="Configuración" subtitulo="Aprobaciones y datos base de la app" icono="mas" items={items} setView={setView}/>;
+  return <MenuFunciones titulo="Configuración" subtitulo="Datos base y permisos de la app" icono="mas" items={items} setView={setView}/>;
 }
 
 // ── INICIO DE UNA ESPECIALIDAD ────────────────────────────────────
@@ -1207,7 +1250,6 @@ function EspecialidadHub({user,catalogs,espId,setView}:{user:Profile;catalogs:Ca
 
   if(!esp) return <div className="card p-6 text-center text-suave">Elige una especialidad desde el inicio.</div>;
   const e=estiloEsp(esp.especialidad_es);
-  const puedeAprobar=['admin','lider'].includes(user.rol);
   const visibles=tabsPara(user).filter(t=>t.show);
   const seguimiento=visibles.filter(t=>t.grupo==='seguimiento');
   const tareas:{key:AppView;titulo:string;ayuda:string;icono:string;hecha:boolean}[]=[
@@ -1258,7 +1300,6 @@ function EspecialidadHub({user,catalogs,espId,setView}:{user:Profile;catalogs:Ca
                 <span><span className="block font-semibold text-sm">{t.label}</span><span className="block text-xs text-suave">{t.ayuda}</span></span>
               </button>
             ))}
-            {puedeAprobar&&<button onClick={()=>setView('aprobacion')} className="card p-3.5 flex items-center gap-3 text-left hover:shadow-md"><span className="grid place-items-center w-10 h-10 rounded-xl bg-verde-claro text-verde shrink-0"><Icono nombre="check"/></span><span><span className="block font-semibold text-sm">Aprobar</span><span className="block text-xs text-suave">Reportes pendientes</span></span></button>}
           </div>
         </section>
       )}
@@ -2082,31 +2123,47 @@ function ActCard({index,act,catalogs,maquinaria,blockedMap,readOnly,otherUsedPer
 }
 
 // ── ASISTENCIA (asistencia real del día vs. lo planeado) ────────────
-function imprimirAsistenciaDia(win:Window, filas:AsistMatrizFila[], fecha:string, residente:string, coordinador:string){
+function imprimirAsistenciaDia(win:Window, rep:ReporteAsistDia, fecha:string, residente:string, coordinador:string){
+  const {filas,cargos}=rep;
+  const esc=(t:string)=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c] as string));
+  const [y,m,d]=fecha.split('-').map(Number);
+  const fl=new Date(y,m-1,d).toLocaleDateString('es-CO',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+  const fechaLargaTxt=fl.charAt(0).toUpperCase()+fl.slice(1);
   const css=`
     *{box-sizing:border-box;margin:0;padding:0}
-    body{font-family:Arial,sans-serif;font-size:9px;color:#111;padding:14px}
-    .hdr{border-bottom:2px solid #003b7a;padding-bottom:8px;margin-bottom:10px}
-    .hdr h1{font-size:13px;color:#003b7a}
-    .hdr .zh{font-size:10px;color:#555;margin-left:6px}
-    .hdr p{font-size:10px;margin-top:4px}
+    body{font-family:Inter,Arial,sans-serif;font-size:9px;color:#0f1729;padding:0}
+    .band{background:#003b7a;color:#fff;padding:14px 18px;display:flex;align-items:center;gap:14px}
+    .band img{height:44px;width:44px;background:#fff;border-radius:8px;padding:3px}
+    .band h1{font-size:17px;letter-spacing:-.01em}
+    .band .zh{font-size:11px;opacity:.8;margin-left:6px;font-weight:400}
+    .band p{font-size:11px;opacity:.9;margin-top:2px}
+    .wrap{padding:12px 18px}
+    .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px}
+    .kpi{border:1px solid #dde1e6;border-radius:8px;padding:8px 10px;background:#f8fafc}
+    .kpi b{display:block;font-size:20px;line-height:1.1}
+    .kpi span{font-size:9px;color:#5b6478}
+    .v{color:#1d7a46}.r{color:#d7263d}.n{color:#b45309}
+    .motivos{font-size:9px;color:#5b6478;margin:-6px 0 10px}
     table.mt{width:100%;border-collapse:collapse}
     table.mt th,table.mt td{border:1px solid #cbd5e1;padding:3px 4px;text-align:center}
-    table.mt th{background:#f1f5f9;font-size:8px}
+    table.mt th{background:#f1f5f9;font-size:7.5px}
     table.mt th .zh{display:block;font-size:7px;color:#64748b;font-weight:400}
     table.mt td:nth-child(1),table.mt td:nth-child(3){text-align:left}
-    tr.tot td{background:#e2e8f0;font-weight:bold}
+    .cero{color:#cbd5e1}
+    tr.aus td{background:#fdecef;font-weight:bold}
+    tr.tot td{background:#e7f5ec;font-weight:bold}
+    tr.rep td{background:#e8f0fb;font-weight:bold}
+    .nota{margin-top:8px;font-size:9px;color:#334155;border-left:3px solid #ffd23f;padding:4px 8px;background:#fff7d9}
     .ftr2{display:flex;gap:40px;margin-top:16px;font-size:10px}
     .ftr2 .zh{font-size:8px;color:#666;display:block}
+    .gen{margin-top:12px;font-size:8px;color:#8a93a6}
+    @page{size:A4 landscape;margin:8mm}
   `;
-  // rowspan por columna (líder/especialidad) para combinar visualmente filas consecutivas
-  // iguales, igual que en el Excel — sin fusionar filas vacías (sin líder asignado ese día).
   function rowspans(keyEn:(i:number)=>string, esVacio?:(i:number)=>boolean):number[]{
     const spans=new Array(filas.length).fill(0);
     let inicio=0;
     for(let i=0;i<filas.length;i++){
-      const esUltima=i===filas.length-1;
-      if(esUltima||keyEn(i)!==keyEn(i+1)){
+      if(i===filas.length-1||keyEn(i)!==keyEn(i+1)){
         const vacia=esVacio?esVacio(i):!keyEn(i);
         spans[inicio]=vacia?1:(i-inicio+1);
         inicio=i+1;
@@ -2118,29 +2175,96 @@ function imprimirAsistenciaDia(win:Window, filas:AsistMatrizFila[], fecha:string
   const espSpans=rowspans(i=>filas[i].especialidadDisplay);
   const actSpans=rowspans(i=>filas[i].actividad_es);
   const ubicSpans=rowspans(i=>`${filas[i].actividad_es}||${filas[i].ubicacion}`,i=>!filas[i].ubicacion);
+  const num=(n:number)=>n?`${n}`:'<span class=cero>0</span>';
+  const td=(span:number,txt:string)=>span>0?`<td${span>1?` rowspan="${span}"`:''}>${esc(txt)}</td>`:'';
   const filasHtml=filas.map((f,i)=>{
-    const cols=MATRIZ_ASISTENCIA_KEYS.map(k=>`<td>${f.counts[k]?.length||''}</td>`).join('');
-    const liderTd=liderSpans[i]>0?`<td${liderSpans[i]>1?` rowspan="${liderSpans[i]}"`:''}>${f.liderDisplay}</td>`:'';
-    const espTd=espSpans[i]>0?`<td${espSpans[i]>1?` rowspan="${espSpans[i]}"`:''}>${f.especialidadDisplay}</td>`:'';
-    const actTd=actSpans[i]>0?`<td${actSpans[i]>1?` rowspan="${actSpans[i]}"`:''}>${f.actividad_es}</td>`:'';
-    const ubicTd=ubicSpans[i]>0?`<td${ubicSpans[i]>1?` rowspan="${ubicSpans[i]}"`:''}>${f.ubicacion}</td>`:'';
-    return `<tr>${liderTd}${espTd}${actTd}${ubicTd}<td>${f.supervisorDisplay}</td>${cols}<td><strong>${f.total}</strong></td></tr>`;
+    const cols=cargos.keys.map(k=>`<td>${num(f.counts[k]?.length||0)}</td>`).join('');
+    return `<tr>${td(liderSpans[i],f.liderDisplay)}${td(espSpans[i],f.especialidadDisplay)}${td(actSpans[i],f.actividad_es)}${td(ubicSpans[i],f.ubicacion)}<td>${esc(f.supervisorDisplay)}</td>${cols}<td><strong>${num(f.total)}</strong></td></tr>`;
   }).join('');
-  const headCols=MATRIZ_ASISTENCIA_CARGOS.map(c=>`<th>${c}<span class="zh">${zhCargo(c)}</span></th>`).join('');
-  // Deduplicado por persona: alguien que aparece en varias actividades el mismo día no debe
-  // contarse dos veces en el total general.
-  const totalGeneral=totalUnicoGeneral(filas);
-  const totalCols=MATRIZ_ASISTENCIA_KEYS.map(k=>`<td>${totalUnicoPorCargo(filas,k)}</td>`).join('');
-  const html=`<!DOCTYPE html><html lang=es><head><meta charset=UTF-8><title>Reporte personal diario ${fecha}</title><style>${css}</style></head><body>
-    <div class=hdr><h1>REPORTE DE DISTRIBUCIÓN DIARIA DEL PERSONAL <span class="zh">每日人员分布报告</span></h1><p>FECHA / 日期: <strong>${fecha}</strong></p></div>
-    <table class=mt><thead><tr><th>LIDER</th><th>ESPECIALIDAD</th><th>ACTIVIDAD</th><th>UBICACIÓN</th><th>SUPERVISOR</th>${headCols}<th>Total</th></tr></thead>
-    <tbody>${filasHtml||'<tr><td colspan="22">Sin actividades en el catálogo</td></tr>'}${filas.length?`<tr class=tot><td colspan="5">TOTAL GENERAL</td>${totalCols}<td>${totalGeneral}</td></tr>`:''}</tbody></table>
-    <div class=ftr2>
-      <div><strong>RESIDENTE AMBIENTAL</strong><span class="zh">环境驻场工程师</span><div>${residente||'—'}</div></div>
-      <div><strong>COORDINADOR AMBIENTAL</strong><span class="zh">环境协调员</span><div>${coordinador||'—'}</div></div>
+  const headCols=cargos.nombres.map(c=>`<th>${esc(c)}<span class="zh">${esc(zhCargo(c))}</span></th>`).join('');
+  const fila=(clase:string,etq:string,vals:number[],total:number,det='')=>`<tr class=${clase}><td colspan="3">${etq}</td><td colspan="2">${esc(det)}</td>${vals.map(v=>`<td>${num(v)}</td>`).join('')}<td>${total}</td></tr>`;
+  const ausVals=cargos.keys.map(k=>rep.ausentes.counts[k]?.length||0);
+  const totVals=cargos.keys.map(k=>rep.totalesPorCargo[k]||0);
+  const logo=`${window.location.origin}/icons/icon-192.png`;
+  const html=`<!DOCTYPE html><html lang=es><head><meta charset=UTF-8><title>Distribución diaria del personal ${fecha}</title><style>${css}</style></head><body>
+    <div class=band><img src="${logo}" alt="" onerror="this.style.display='none'"><div><h1>Distribución diaria del personal <span class=zh>每日人员分布报告</span></h1><p>${esc(fechaLargaTxt)} · Todas las especialidades</p></div></div>
+    <div class=wrap>
+      <div class=kpis>
+        <div class=kpi><b>${rep.asistieron+rep.noAsistieron}</b><span>Personal reportado hoy</span></div>
+        <div class=kpi><b class=v>${rep.asistieron}</b><span>Asistieron (cada persona una vez)</span></div>
+        <div class=kpi><b class=r>${rep.noAsistieron}</b><span>No asistieron</span></div>
+        <div class=kpi><b class=n>${rep.sinRegistrar}</b><span>Sin registrar (de ${rep.personalCatalogo} en el proyecto)</span></div>
+      </div>
+      ${Object.keys(rep.motivos).length?`<p class=motivos>Ausencias: ${esc(Object.entries(rep.motivos).map(([k,v])=>`${k} ${v}`).join(' · '))}</p>`:''}
+      <table class=mt><thead><tr><th>LIDER<span class=zh>负责人</span></th><th>ESPECIALIDAD<span class=zh>专业</span></th><th>ACTIVIDAD<span class=zh>工作内容</span></th><th>UBICACIÓN<span class=zh>位置</span></th><th>SUPERVISOR<span class=zh>主管</span></th>${headCols}<th>Total<span class=zh>总计</span></th></tr></thead>
+      <tbody>${filasHtml||`<tr><td colspan="${6+cargos.keys.length}">Sin actividades en el catálogo</td></tr>`}
+      ${fila('aus','NO ASISTIÓ / 缺勤',ausVals,rep.noAsistieron,rep.ausentes.ubicacion)}
+      ${fila('tot','TOTAL ASISTIERON / 出勤总计',totVals,rep.asistieron,'Cada persona cuenta una vez')}
+      ${fila('rep','TOTAL REPORTADO / 报告总计',totVals.map((v,i)=>v+ausVals[i]),rep.asistieron+rep.noAsistieron)}
+      </tbody></table>
+      ${rep.repetidos.length?`<div class=nota><b>Personas en más de una actividad</b> (aparecen en cada una, pero cuentan una sola vez en los totales): ${esc(rep.repetidos.map(x=>`${x.nombre} (${x.veces})`).join(' · '))}</div>`:''}
+      <div class=ftr2>
+        <div><strong>RESIDENTE AMBIENTAL</strong><span class="zh">环境驻场工程师</span><div>${esc(residente)||'—'}</div></div>
+        <div><strong>COORDINADOR AMBIENTAL</strong><span class="zh">环境协调员</span><div>${esc(coordinador)||'—'}</div></div>
+      </div>
+      <p class=gen>Powerchina · PDS 360 · Generado ${esc(new Date().toLocaleString('es-CO'))}</p>
     </div>
   </body></html>`;
-  win.document.write(html);win.document.close();setTimeout(()=>win.print(),500);
+  // open() reemplaza el aviso "Generando reporte…" y deja el documento en modo estándar (con doctype).
+  win.document.open();win.document.write(html);win.document.close();setTimeout(()=>win.print(),700);
+}
+
+// ── RESUMEN "TOTAL DEL PERSONAL Y ASISTENCIA DE HOY" ──────────────
+// Se calcula en vivo con lo marcado en pantalla. Cada persona cuenta una sola vez aunque esté en
+// varias actividades; si quedó ausente en una y presente en otra, cuenta como presente.
+function ResumenAsistenciaHoy({grupos,catalogs,fecha,todas}:{grupos:AsistActividadGrupo[];catalogs:Catalogs;fecha:string;todas:boolean}){
+  const marcas=new Map<string,{asistio:boolean;motivo:string;cargo:string}>();
+  grupos.forEach(g=>g.personas.forEach(p=>{
+    const prev=marcas.get(p.documento_personal);
+    if(!prev) marcas.set(p.documento_personal,{asistio:p.asistio,motivo:p.motivo_ausencia,cargo:p.cargo_es||'Sin cargo'});
+    else if(p.asistio&&!prev.asistio) marcas.set(p.documento_personal,{...prev,asistio:true});
+  }));
+  const lista=[...marcas.values()];
+  const vinieron=lista.filter(m=>m.asistio).length;
+  const noVinieron=lista.length-vinieron;
+  const permiso=lista.filter(m=>!m.asistio&&/^permiso/i.test(m.motivo)).length;
+  const incap=lista.filter(m=>!m.asistio&&/incapac/i.test(m.motivo)).length;
+  // Personal del proyecto = catálogo de personal + líderes activos, sin repetir documento.
+  const activosMap=new Map<string,{documento:string;cargo_es:string}>();
+  catalogs.personal.filter(p=>p.activo!==false).forEach(p=>activosMap.set(p.documento,p));
+  catalogs.lideres.filter(l=>l.activo!==false).forEach(l=>{ if(!activosMap.has(l.documento)) activosMap.set(l.documento,l); });
+  const activos=[...activosMap.values()];
+  const totalBase=todas?activos.length:marcas.size;
+  const sinMarcar=todas?activos.filter(p=>!marcas.has(p.documento)).length:0;
+  const porCargo=new Map<string,{nombre:string;vinieron:number;total:number}>();
+  const fila=(c:string)=>{ const k=matrizKey(c||'Sin cargo'); if(!porCargo.has(k)) porCargo.set(k,{nombre:c||'Sin cargo',vinieron:0,total:0}); return porCargo.get(k)!; };
+  if(todas) activos.forEach(p=>{fila(p.cargo_es).total++;}); else lista.forEach(m=>{fila(m.cargo).total++;});
+  lista.filter(m=>m.asistio).forEach(m=>{ const f=fila(m.cargo); f.vinieron++; if(f.total<f.vinieron) f.total=f.vinieron; });
+  const cargos=[...porCargo.values()].sort((a,b)=>b.total-a.total||a.nombre.localeCompare(b.nombre,'es'));
+  const kpis:{v:number;t:string;c:string}[]=[
+    {v:totalBase,t:todas?'Total del personal':'Planeados',c:'text-marca'},
+    {v:vinieron,t:'Vinieron hoy',c:'text-verde'},
+    {v:noVinieron,t:'No vinieron',c:'text-alerta'},
+    {v:permiso,t:'Con permiso',c:'text-suave'},
+    {v:incap,t:'Incapacitados',c:'text-marca'},
+    ...(todas?[{v:sinMarcar,t:'Sin marcar',c:'text-tenue'}]:[]),
+  ];
+  return(
+    <section className="card p-4">
+      <h2 className="font-bold text-[17px] mb-3">Total del personal y asistencia de hoy</h2>
+      <div className="grid grid-cols-3 gap-2">
+        {kpis.map(k=><div key={k.t} className="rounded-xl border border-linea bg-fondo p-3 text-center"><b className={`block text-2xl font-bold tabular-nums ${k.c}`}>{k.v}</b><span className="text-xs text-suave">{k.t}</span></div>)}
+      </div>
+      <table className="w-full text-sm mt-4">
+        <thead><tr className="text-xs text-suave"><th className="text-left font-semibold py-2">Cargo</th><th className="text-right font-semibold py-2">Vinieron</th><th className="text-right font-semibold py-2 pl-4">Total</th></tr></thead>
+        <tbody className="divide-y divide-linea border-t border-linea">
+          {cargos.map(c=><tr key={c.nombre}><td className="py-2 flex items-center gap-2"><Icono nombre="usuario" className="w-4 h-4 text-marca"/>{c.nombre}</td><td className="py-2 text-right font-semibold text-verde tabular-nums">{c.vinieron}</td><td className="py-2 text-right font-semibold text-marca tabular-nums pl-4">{c.total}</td></tr>)}
+          <tr className="font-bold"><td className="py-2.5">Total</td><td className="py-2.5 text-right text-verde tabular-nums">{vinieron}</td><td className="py-2.5 text-right text-marca tabular-nums pl-4">{totalBase}</td></tr>
+        </tbody>
+      </table>
+      <p className="text-xs text-tenue mt-2">Fecha {fecha}. Cada persona cuenta una sola vez aunque esté en varias actividades.{todas?' «Total» es el personal y los líderes activos de los catálogos.':' «Total» son las personas planeadas en esta especialidad.'}</p>
+    </section>
+  );
 }
 
 function PersonaAsistRow({persona,actsDelDia,catalogs,onChange,onReasignar}:{
@@ -2189,7 +2313,19 @@ function PersonaAsistRow({persona,actsDelDia,catalogs,onChange,onReasignar}:{
             <label className="flex items-center gap-1 cursor-pointer"><input type="radio" checked={persona.conJustificacion} onChange={()=>onChange({conJustificacion:true})}/> Con justificación</label>
             <label className="flex items-center gap-1 cursor-pointer"><input type="radio" checked={!persona.conJustificacion} onChange={()=>onChange({conJustificacion:false,motivo_ausencia:''})}/> Sin justificación</label>
           </div>
-          {persona.conJustificacion&&<input className="input text-sm" placeholder="Motivo de la ausencia" value={persona.motivo_ausencia} onChange={e=>onChange({motivo_ausencia:e.target.value})}/>}
+          {persona.conJustificacion&&(()=>{
+            // El motivo se elige de una lista (para poder contar permisos, incapacidades…); "Otro" permite escribirlo.
+            const cats=['Permiso','Incapacidad médica','Calamidad doméstica','Vacaciones'];
+            const m=persona.motivo_ausencia||'';
+            const cat=cats.find(c=>m===c)||(m?'Otro':'');
+            const otro=cat==='Otro'?m.replace(/^Otro:\s*/,''):'';
+            return <div className="grid sm:grid-cols-2 gap-2">
+              <select className="select text-sm" value={cat} onChange={e=>onChange({motivo_ausencia:e.target.value==='Otro'?'Otro: ':e.target.value})} aria-label="Motivo de la ausencia">
+                <option value="">Motivo…</option>{cats.map(c=><option key={c}>{c}</option>)}<option value="Otro">Otro</option>
+              </select>
+              {cat==='Otro'&&<input className="input text-sm" placeholder="¿Cuál motivo?" value={otro} onChange={e=>onChange({motivo_ausencia:`Otro: ${e.target.value}`})}/>}
+            </div>;
+          })()}
         </div>
       )}
 
@@ -2384,7 +2520,7 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial=''}:{
     try{
       const todas=grupos.flatMap(g=>g.personas);
       for(const p of todas){
-        if(!p.asistio&&p.conJustificacion&&!p.motivo_ausencia.trim()){ showToast('err',`Falta el motivo de ausencia de ${p.nombre}`); setSaving(false); return; }
+        if(!p.asistio&&p.conJustificacion&&!p.motivo_ausencia.replace(/^Otro:\s*/,'').trim()){ showToast('err',`Falta el motivo de ausencia de ${p.nombre}`); setSaving(false); return; }
       }
       // Se piden los ids existentes AHORA (no los que quedaron en el estado local, que solo
       // recuerdan una fila por persona) para no dejar duplicados huérfanos si hubo guardados
@@ -2443,9 +2579,9 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial=''}:{
     setExporting(true);
     try{
       const d=await fetchAsistenciaDia(); if(!d) return;
-      const filas=buildAsistMatrizFilas(d.actsArr,d.asistArr,d.personalMap,catalogs);
+      const rep=buildReporteAsistDia(d.actsArr,d.asistArr,d.personalMap,catalogs);
       const wb=new ExcelJS.Workbook();
-      buildAsistenciaDiariaSheet(wb,'Asistencia',filas,fecha,residente,coordinador);
+      buildAsistenciaDiariaSheet(wb,'Asistencia',rep,fecha,residente,coordinador);
       await descargarWorkbook(wb,`Reporte_personal_diario_${fecha}.xlsx`);
       showToast('ok','Excel descargado');
     } catch(e:unknown){ showToast('err',(e as Error)?.message||'Error'); }
@@ -2463,8 +2599,8 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial=''}:{
     try{
       const d=await fetchAsistenciaDia();
       if(!d){ win.close(); return; }
-      const filas=buildAsistMatrizFilas(d.actsArr,d.asistArr,d.personalMap,catalogs);
-      imprimirAsistenciaDia(win,filas,fecha,residente,coordinador);
+      const rep=buildReporteAsistDia(d.actsArr,d.asistArr,d.personalMap,catalogs);
+      imprimirAsistenciaDia(win,rep,fecha,residente,coordinador);
     } catch(e:unknown){ showToast('err',(e as Error)?.message||'Error'); win.close(); }
     finally{ setExporting(false); }
   }
@@ -2492,6 +2628,8 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial=''}:{
       <p className="text-xs text-slate-500 -mt-2">
         Marca aquí la asistencia de {espId?'esta especialidad':'todas las especialidades'} para el día — no solo lo que tú planeaste. Útil para cubrir a alguien que no pueda reportar.
       </p>
+
+      {!loading&&grupos.length>0&&<ResumenAsistenciaHoy grupos={grupos} catalogs={catalogs} fecha={fecha} todas={!espId}/>}
 
       {loading&&<div className="card p-6 text-center text-slate-500">Cargando…</div>}
       {!loading&&!grupos.length&&(
@@ -2889,7 +3027,7 @@ function ReporteModule({user,catalogs,maquinaria,configActs,showToast,setView,es
       try{
         const{data:la}=await supabase.from('profiles').select('id').in('rol',['admin','lider']);
         if(la?.length) await supabase.from('notificaciones').insert((la as {id:string}[]).map(x=>({
-          usuario_id:x.id,tipo:'reporte_enviado',titulo:'Nuevo reporte por aprobar',
+          usuario_id:x.id,tipo:'reporte_enviado',titulo:'Nuevo reporte enviado',
           mensaje:`${user.nombre} envió su reporte del ${fecha}`,data:{reporte_id:rid},
         })));
       } catch{}
@@ -4291,7 +4429,7 @@ function InformesModule({user,catalogs,configActs,maquinaria,showToast,espInicia
   const[incluirPersonal,setIncluirPersonal]=useState(false);
   const[incluirMaquinaria,setIncluirMaquinaria]=useState(false);
   const[modo,setModo]=useState<'resumen'|'detallado'>('resumen');
-  const[soloAp,setSoloAp]=useState(false);
+  const[soloAp]=useState(false); // "Solo aprobados" se retiró junto con Aprobar
   const[data,setData]=useState<Record<string,unknown>|null>(null);
   const[loading,setLoading]=useState(false);
   const{url:mapaUrl}=useMapaUrl();
@@ -4674,7 +4812,7 @@ function InformesModule({user,catalogs,configActs,maquinaria,showToast,espInicia
           </div>
         </div>
         <div className="flex items-center gap-3 flex-wrap">
-          <label className="flex items-center gap-2 text-sm cursor-pointer"><input type="checkbox" checked={soloAp} onChange={e=>setSoloAp(e.target.checked)}/> Solo aprobados</label>
+
           <button className="btn-secondary text-xs" onClick={exportExcel} disabled={!data}>📥 Excel</button>
           <button className="btn-secondary text-xs" onClick={imprimirPlan}>🖨️ PDF / Imprimir</button>
         </div>
