@@ -53,6 +53,31 @@ function today():string {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 }
+// Traduce los errores técnicos de la base de datos o de la red a un mensaje que se entienda en campo.
+// Conserva el inicio propio del mensaje (p. ej. "No se guardó el reporte: …") y cambia solo la parte técnica.
+const ERRORES_CLAROS:[RegExp,string][]=[
+  [/duplicate key value violates unique constraint/i,'ese dato ya existe (registro repetido).'],
+  [/violates foreign key constraint/i,'hay otros registros que dependen de este dato.'],
+  [/row-level security|permission denied|42501/i,'no tienes permiso para hacer esto.'],
+  [/violates not-null constraint/i,'falta un dato obligatorio.'],
+  [/violates check constraint/i,'algún dato no es válido.'],
+  [/invalid input syntax/i,'un dato tiene un formato no válido.'],
+  [/JWT expired|invalid JWT|refresh token/i,'tu sesión venció. Cierra sesión y vuelve a entrar.'],
+  [/Invalid login credentials/i,'correo o clave incorrectos.'],
+  [/Failed to fetch|NetworkError|Load failed|network request failed/i,'sin conexión a internet. Revisa la señal e intenta de nuevo; lo que escribiste sigue en pantalla.'],
+];
+function mensajeClaro(m:string):string{
+  for(const[re,claro] of ERRORES_CLAROS){
+    const x=re.exec(m); if(!x) continue;
+    // Si el texto técnico venía precedido de "Algo: ", se mantiene ese inicio propio de la app.
+    const antes=m.slice(0,x.index);
+    const corte=antes.lastIndexOf(':');
+    let prefijo=corte>=0?antes.slice(0,corte).trim():'';
+    if(/^[A-Za-z]*Error$/.test(prefijo)) prefijo='';   // "TypeError", "AuthApiError"… no le dicen nada al usuario
+    return prefijo?`${prefijo}: ${claro}`:claro.charAt(0).toUpperCase()+claro.slice(1);
+  }
+  return m;
+}
 function gid():string { return Math.random().toString(36).slice(2)+Date.now().toString(36); }
 // Un proxy delante de la API de Supabase devuelve, para una url GET exacta ya vista antes, la
 // misma respuesta vieja (confirmado con fecha/actividad_id/reporte_id repetidos) — no varía por
@@ -669,7 +694,7 @@ export default function App() {
     if(toast){ const t=setTimeout(()=>setToast(null),4500); return()=>clearTimeout(t); }
   },[toast]);
 
-  const showToast=useCallback((k:'ok'|'err'|'info',m:string)=>setToast({k,m}),[]);
+  const showToast=useCallback((k:'ok'|'err'|'info',m:string)=>setToast({k,m:k==='err'?mensajeClaro(m):m}),[]);
 
   const loadCatalogs=useCallback(async()=>{
     try{
@@ -2443,6 +2468,41 @@ function ReporteModule({user,catalogs,maquinaria,configActs,showToast,setView,es
   const esDiaAnt=fecha<today();
   const STEPS=['Encabezado','Condiciones','Charla','Asistencia','Maquinaria','Avance','Seguridad','Enviar'];
 
+  // ── Borrador en el teléfono ──
+  // Todo lo que se escribe se guarda en el teléfono mientras se llena. Si la app se cierra,
+  // se recarga o se acaba la batería, al volver se recupera donde se quedó.
+  const espNombre=catalogs?.especialidades_actividades.find(e=>e.id===espId)?.especialidad_es||espId;
+  const claveBorrador=`pds360:reporte:${user.id}:${fecha}:${normKey(espNombre)}`;
+  type Borrador={step:number;jornadaHrs:number;clima:string;susps:SuspItem[];charla:boolean;charlaTema:string;maqDia:typeof maqDia;
+    suspPorActividad:SuspActividad[];actReps:ActRep[];incidente:typeof incidente;notaBit:string;actAdicionales:ActAdicItem[];t:number};
+  const borradorRef=useRef<Borrador|null>(null);      // borrador pendiente de mezclar con la maquinaria que llega después
+  const restauradoPara=useRef('');                     // para qué fecha/especialidad ya se intentó restaurar
+  const[borradorInfo,setBorradorInfo]=useState<{restaurado:boolean;guardadoEn:number|null}>({restaurado:false,guardadoEn:null});
+
+
+  useEffect(()=>{
+    if(restauradoPara.current!==claveBorrador) return;
+    const id=setTimeout(()=>{
+      try{
+        const t=Date.now();
+        localStorage.setItem(claveBorrador,JSON.stringify({step,jornadaHrs,clima,susps,charla,charlaTema,maqDia,suspPorActividad,actReps,incidente,notaBit,actAdicionales,t}));
+        setBorradorInfo(x=>({...x,guardadoEn:t}));
+      }catch{/* sin espacio o navegación privada: se sigue sin borrador */}
+    },600);
+    return()=>clearTimeout(id);
+  },[claveBorrador,step,jornadaHrs,clima,susps,charla,charlaTema,maqDia,suspPorActividad,actReps,incidente,notaBit,actAdicionales]);
+
+  function descartarBorrador(){
+    if(!window.confirm('¿Borrar lo que llevabas de este reporte y empezar de nuevo?')) return;
+    try{ localStorage.removeItem(claveBorrador); }catch{}
+    borradorRef.current=null;
+    setStep(1); setJornadaHrs(9); setClima('despejado'); setSusps([]); setCharla(true); setCharlaTema('');
+    setSuspPorActividad([]); setIncidente({tipo:'sin_novedad',descripcion:'',medidas:''}); setNotaBit(''); setActAdicionales([]);
+    setActReps(a=>a.map(x=>({...x,areas:[{uid:gid(),area_id:'',cantidad:''}],descripcion_cualitativa:'',observacion_es:'',items_seleccionados:[]})));
+    setMaqDia(m=>m.filter(x=>x.planeada).map(x=>({...x,uso:null,parcial:false,hora_inicio:'',hora_fin:'',tiene_novedad:false,novedad:''})));
+    setBorradorInfo({restaurado:false,guardadoEn:null});
+  }
+
   useEffect(()=>{
     if(!fecha||!espId) return;
     if(esDiaAnt){
@@ -2522,7 +2582,9 @@ function ReporteModule({user,catalogs,maquinaria,configActs,showToast,setView,es
       const allIds=[...new Set((plans||[]).flatMap(p=>(p.maquinaria_ids||[]) as string[]))];
       if(allIds.length){
         const{data:maqRows}=await supabase.from('maquinaria').select('*').in('id',allIds);
-        setMaqDia((maqRows||[]).map(m=>({uid:gid(),maquinaria_id:m.id as string,nombre:(m.nombre as string)||`${m.item_id as string} (${m.tipo as string})`,uso:null,planeada:true,es_adicional:false,parcial:false,hora_inicio:'',hora_fin:'',tiene_novedad:false,novedad:''})));
+        const base=(maqRows||[]).map(m=>({uid:gid(),maquinaria_id:m.id as string,nombre:(m.nombre as string)||`${m.item_id as string} (${m.tipo as string})`,uso:null as 'si'|'no'|null,planeada:true,es_adicional:false,parcial:false,hora_inicio:'',hora_fin:'',tiene_novedad:false,novedad:''}));
+        const previa=borradorRef.current?.maqDia||[];
+        setMaqDia([...base.map(m=>({...m,...(previa.find(p=>p.maquinaria_id===m.maquinaria_id&&p.planeada)||{}),uid:m.uid})),...previa.filter(p=>p.es_adicional)]);
       } else {
         setMaqDia([]);
       }
@@ -2541,6 +2603,32 @@ function ReporteModule({user,catalogs,maquinaria,configActs,showToast,setView,es
     setActAdicionales([]);
     setMaqDia([]);
   },[catalogs,espId]);
+
+  // Restaurar el borrador: va DESPUÉS del efecto que reinicia el formulario al cambiar de especialidad.
+  useEffect(()=>{
+    if(!catalogs||!espId||!fecha) return;
+    restauradoPara.current='';
+    borradorRef.current=null;
+    let b:Borrador|null=null;
+    try{ const crudo=localStorage.getItem(claveBorrador); if(crudo) b=JSON.parse(crudo) as Borrador; }catch{ b=null; }
+    const conDatos=!!b&&(b.step>1||b.susps.length>0||!!b.charlaTema||!!b.notaBit||b.actAdicionales.length>0||b.incidente.tipo!=='sin_novedad'
+      ||b.actReps.some(a=>a.descripcion_cualitativa||a.observacion_es||a.items_seleccionados.length||a.areas.some(x=>x.cantidad||x.area_id)));
+    if(b&&conDatos){
+      borradorRef.current=b;
+      // Restaurar un borrador guardado en el teléfono es justamente sincronizar desde un sistema externo.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setStep(b.step); setJornadaHrs(b.jornadaHrs); setClima(b.clima); setSusps(b.susps); setCharla(b.charla); setCharlaTema(b.charlaTema);
+      setSuspPorActividad(b.suspPorActividad); if(b.actReps.length) setActReps(b.actReps); setIncidente(b.incidente); setNotaBit(b.notaBit);
+      setActAdicionales(b.actAdicionales);
+      setBorradorInfo({restaurado:true,guardadoEn:b.t});
+    } else {
+      setBorradorInfo({restaurado:false,guardadoEn:null});
+    }
+    // Se habilita el guardado después de que los efectos de arriba reinician el formulario.
+    const id=setTimeout(()=>{restauradoPara.current=claveBorrador;},0);
+    return()=>clearTimeout(id);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[catalogs,espId,fecha]);
 
   useEffect(()=>{
     if(step!==6) return;
@@ -2717,6 +2805,8 @@ function ReporteModule({user,catalogs,maquinaria,configActs,showToast,setView,es
         })));
       } catch{}
       showToast('ok','Reporte enviado ✓');setStep(1);
+      try{ localStorage.removeItem(claveBorrador); }catch{}
+      borradorRef.current=null; setBorradorInfo({restaurado:false,guardadoEn:null});
     } catch(e:unknown){
       // Nada de esto se guarda a medias: si algo falló, borramos el reporte parcial
       // (el cascade se lleva sus hijos) para que reintentar no deje duplicados rotos.
@@ -2755,7 +2845,15 @@ function ReporteModule({user,catalogs,maquinaria,configActs,showToast,setView,es
 
   return(
     <div className="space-y-4">
+      {borradorInfo.restaurado&&(
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl bg-marca-claro text-marca px-4 py-3 text-sm">
+          <Icono nombre="nube" className="w-5 h-5"/>
+          <span className="flex-1 min-w-[12rem]"><b>Recuperamos tu reporte sin terminar.</b> Sigue donde quedaste.</span>
+          <button type="button" onClick={descartarBorrador} className="font-semibold underline">Empezar de nuevo</button>
+        </div>
+      )}
       <div className="card p-3">
+        {borradorInfo.guardadoEn&&<div className="flex items-center gap-1.5 text-xs font-semibold text-verde mb-2" aria-live="polite"><Icono nombre="nube" className="w-4 h-4"/>Guardado en el teléfono · {new Date(borradorInfo.guardadoEn).toLocaleTimeString('es-CO',{hour:'2-digit',minute:'2-digit'})}</div>}
         <div className="flex items-center gap-1 overflow-x-auto">
           {STEPS.map((s,i)=>{
             const n=i+1;
