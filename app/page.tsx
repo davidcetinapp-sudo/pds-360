@@ -212,7 +212,6 @@ function degenderWord(w:string):string{
 function matrizKey(cargo:string):string{
   return normKey(cargo).split(' ').filter(Boolean).map(degenderWord).join(' ');
 }
-const MATRIZ_ASISTENCIA_KEYS=MATRIZ_ASISTENCIA_CARGOS.map(matrizKey);
 
 const THIN_BORDER:Partial<ExcelJS.Borders> = {
   top:{style:'thin'}, left:{style:'thin'}, bottom:{style:'thin'}, right:{style:'thin'},
@@ -304,45 +303,38 @@ function buildReporteDiarioSheet(
 }
 
 // ── REPORTE DIARIO DE DISTRIBUCIÓN DEL PERSONAL (Asistencia → Excel / PDF día) ──────────────
-// Reglas de conteo (pedidas por la obra):
-//  · Cada persona aparece en TODAS las actividades en las que estuvo ese día (p. ej. un líder que
-//    supervisa 3 actividades sale en las 3), pero en los TOTALES cuenta UNA sola vez.
-//  · Debajo se listan las personas que estuvieron en más de una actividad, para que los números
-//    se entiendan.
-//  · Quien no vino va en una fila "NO ASISTIÓ", con el motivo (permiso, incapacidad, sin justificación…).
-//    Si alguien quedó marcado ausente en una actividad pero presente en otra, cuenta como presente.
-//  · Columnas: los 15 cargos del formato del cliente + una columna por cada cargo adicional que
-//    exista en los catálogos de personal o de líderes (queda fija mientras ese cargo exista).
+// Replica el formato que la obra llena a mano ("Reporte de distribución diaria del personal"):
+//  · Una fila por actividad REALIZADA ese día (por cada supervisor/ubicación); no se listan
+//    actividades del catálogo que nadie hizo.
+//  · Cada persona cuenta UNA sola vez, en una sola fila: así las filas suman exactamente el total.
+//    Si alguien estuvo en varias actividades (p. ej. un supervisor que lidera 4), cuenta en la
+//    PRIMERA en la que aparece; en las demás solo se relaciona (su nombre sigue como supervisor).
+//  · Columnas de cargo (Residente ambiental + 15 del formato + cargos adicionales del catálogo)
+//    cuentan a los que ASISTIERON. Al final de cada fila: Incapacidad, Inasistencia (resto de
+//    ausencias), Asistencia y Total (= Incapacidad + Inasistencia + Asistencia). La incapacidad va
+//    aparte (p. ej. una incapacidad prolongada) para que no cuente como inasistencia ni como asistencia.
 
 interface AsistMatrizFila {
   especialidadDisplay:string; liderDisplay:string; actividad_es:string; ubicacion:string;
-  supervisorDisplay:string; counts:Record<string,string[]>; total:number;
+  supervisorDisplay:string; counts:Record<string,number>;
+  incapacidad:number; inasistencia:number; asistencia:number; total:number;
 }
 interface CargosMatriz { nombres:string[]; keys:string[] }
 interface ReporteAsistDia {
   cargos:CargosMatriz;
-  filas:AsistMatrizFila[];            // una por actividad (con y sin planeación)
-  ausentes:AsistMatrizFila;           // fila "NO ASISTIÓ"
-  motivos:Record<string,number>;      // ausencias por motivo
-  repetidos:{nombre:string;veces:number}[];
-  totalesPorCargo:Record<string,number>; // presentes, sin duplicar
-  asistieron:number; noAsistieron:number; personalCatalogo:number; sinRegistrar:number;
+  filas:AsistMatrizFila[];
+  incapacidad:number; inasistencia:number; asistencia:number; total:number;
+  personalCatalogo:number; sinRegistrar:number;
   alcance:string; porEspecialidad:boolean;
 }
 
-function motivoCategoria(m:string|null|undefined):string{
-  const t=(m||'').trim();
-  if(!t) return 'Sin justificación';
-  if(/^permiso/i.test(t)) return 'Permiso';
-  if(/incapac|m[eé]dic/i.test(t)) return 'Incapacidad';
-  if(/calamidad/i.test(t)) return 'Calamidad';
-  if(/vacacion/i.test(t)) return 'Vacaciones';
-  return 'Otro motivo';
-}
+const CARGOS_FORMATO_OBRA=['Residente ambiental',...MATRIZ_ASISTENCIA_CARGOS];
+function zhCargoFormato(c:string){ return zhCargo(c)||(matrizKey(c)===matrizKey('Residente ambiental')?'环境驻场工程师':''); }
+function esIncapacidad(m:string|null|undefined){ return /incapac|m[eé]dic/i.test(m||''); }
 
 function cargosMatriz(catalogs:Catalogs, cargosDelDia:string[]):CargosMatriz{
-  const nombres=[...MATRIZ_ASISTENCIA_CARGOS];
-  const keys=[...MATRIZ_ASISTENCIA_KEYS];
+  const nombres=[...CARGOS_FORMATO_OBRA];
+  const keys=nombres.map(matrizKey);
   const extras=new Map<string,string>();
   const agregar=(c:string)=>{ const t=(c||'').trim(); if(!t) return; const k=matrizKey(t); if(!keys.includes(k)&&!extras.has(k)) extras.set(k,t); };
   (catalogs.personal||[]).filter(p=>p.activo!==false).forEach(p=>agregar(p.cargo_es));
@@ -364,239 +356,186 @@ function buildReporteAsistDia(
   const alcance=espFiltro?(catalogs.especialidades_actividades.find(e=>e.id===espFiltro)?.especialidad_es||''):'Todas las especialidades';
   if(idsEsp.length){
     actsDia=actsDia.filter(a=>idsEsp.includes(a.especialidad_id as string));
-    const actIds=new Set(actsDia.map(a=>a.id as string));
-    asist=asist.filter(a=>actIds.has(a.actividad_id as string));
+    const ids=new Set(actsDia.map(a=>a.id as string));
+    asist=asist.filter(a=>ids.has(a.actividad_id as string));
   }
+  const filasCat=catalogs.especialidades_actividades||[];
   const lideres=catalogs.lideres||[];
   const persCat=catalogs.personal||[];
-  const infoDe=(a:Record<string,unknown>)=>{
+  const cargoDe=(a:Record<string,unknown>)=>{
     const doc=a.documento_personal as string;
-    const p=personalMap[a.personal_id as string];
-    const l=lideres.find(x=>x.documento===doc);
-    const c=persCat.find(x=>x.documento===doc);
-    return {doc,nombre:p?.nombre||l?.nombre||c?.nombre||doc,cargo:p?.cargo_es||l?.cargo_es||c?.cargo_es||'Sin cargo'};
+    return personalMap[a.personal_id as string]?.cargo_es||lideres.find(x=>x.documento===doc)?.cargo_es||persCat.find(x=>x.documento===doc)?.cargo_es||'Sin cargo';
   };
-  const cargos=cargosMatriz(catalogs,asist.map(a=>infoDe(a).cargo));
-  const keyCargo=(cargo:string)=>matrizKey(cargo);
+  const cargos=cargosMatriz(catalogs,asist.map(cargoDe));
 
-  // Presentes por actividad programada (sin repetir a la misma persona dentro de una actividad).
-  const presentesPorAct=new Map<string,Map<string,Record<string,unknown>>>();
-  const vecesPresente=new Map<string,number>();
-  asist.filter(a=>a.asistio).forEach(a=>{
-    const actId=a.actividad_id as string; if(!actId) return;
+  // Orden: Residente ambiental primero, luego por especialidad y en el orden del catálogo de actividades.
+  const espDe=(a:Record<string,unknown>)=>filasCat.find(e=>e.id===a.especialidad_id)?.especialidad_es||filasCat.find(e=>e.id===a.actividad_id)?.especialidad_es||'';
+  const ordenAct=(a:Record<string,unknown>)=>{ const i=filasCat.findIndex(e=>e.id===a.actividad_id); return i<0?9999:i; };
+  const liderDe=(a:Record<string,unknown>)=>lideres.find(l=>l.id===a.lider_id as string);
+  const instancias=actsDia.slice().sort((a,b)=>{
+    const ea=espDe(a), eb=espDe(b);
+    const ra=normKey(ea).startsWith('residente')?0:1, rb=normKey(eb).startsWith('residente')?0:1;
+    return ra-rb||ea.localeCompare(eb,'es')||ordenAct(a)-ordenAct(b)||(liderDe(a)?.nombre||'').localeCompare(liderDe(b)?.nombre||'','es');
+  });
+
+  const filas:AsistMatrizFila[]=instancias.map(inst=>{
+    const esp=espDe(inst);
+    const zh=zhEspecialidad(esp);
+    const lid=liderDe(inst);
+    const lidZh=lid?zhCargo(lid.cargo_es):'';
+    const areaRow=catalogs.areas.find(ar=>ar.id===inst.area_id as string);
+    const areasAdic=((inst.areas_adicionales as string[])||[]).map(id=>catalogs.areas.find(ar=>ar.id===id)?.area_es||id);
+    return {
+      especialidadDisplay:zh?`${esp.toUpperCase()} / ${zh}`:esp.toUpperCase(),
+      liderDisplay:liderEstaticoEspecialidad(esp),
+      actividad_es:filasCat.find(e=>e.id===inst.actividad_id)?.actividad_es||'',
+      ubicacion:areasAdic.length?`${areaRow?.area_es||''} + ${areasAdic.join(', ')}`:(areaRow?.area_es||''),
+      supervisorDisplay:lid?`${lid.nombre} / ${lid.cargo_es}${lidZh?(' / '+lidZh):''}`:'',
+      counts:{}, incapacidad:0, inasistencia:0, asistencia:0, total:0,
+    };
+  });
+  // Especialidad sin líder fijo (p. ej. Residente ambiental): se usa el nombre de su primer supervisor.
+  filas.forEach(f=>{ if(!f.liderDisplay){ const primera=filas.findIndex(x=>x.especialidadDisplay===f.especialidadDisplay); f.liderDisplay=(liderDe(instancias[primera])?.nombre||'').toUpperCase(); } });
+
+  // Cada persona en una sola fila.
+  const idx=new Map(instancias.map((a,i)=>[a.id as string,i]));
+  const porDoc=new Map<string,{fila:number;asistio:boolean;motivo:string;cargo:string}[]>();
+  asist.forEach(a=>{
+    const i=idx.get(a.actividad_id as string); if(i===undefined) return;
     const doc=a.documento_personal as string;
-    if(!presentesPorAct.has(actId)) presentesPorAct.set(actId,new Map());
-    const m=presentesPorAct.get(actId)!;
-    if(!m.has(doc)){ m.set(doc,a); vecesPresente.set(doc,(vecesPresente.get(doc)||0)+1); }
+    if(!porDoc.has(doc)) porDoc.set(doc,[]);
+    porDoc.get(doc)!.push({fila:i,asistio:!!a.asistio,motivo:(a.motivo_ausencia as string)||'',cargo:cargoDe(a)});
   });
-  const presentes=new Set(vecesPresente.keys());
-
-  const instanciasPorCatalogo=new Map<string,Record<string,unknown>[]>();
-  actsDia.forEach(a=>{
-    const catId=a.actividad_id as string;
-    if(!instanciasPorCatalogo.has(catId)) instanciasPorCatalogo.set(catId,[]);
-    instanciasPorCatalogo.get(catId)!.push(a);
+  porDoc.forEach(regs=>{
+    const vino=regs.some(r=>r.asistio);
+    // Cuenta en la PRIMERA fila (en el orden del reporte) donde aparece; en las demás solo se relaciona.
+    const candidatos=regs.filter(r=>r.asistio===vino).sort((a,b)=>a.fila-b.fila);
+    const r=candidatos[0];
+    const f=filas[r.fila];
+    if(vino){ const k=matrizKey(r.cargo); f.counts[k]=(f.counts[k]||0)+1; f.asistencia++; }
+    else if(esIncapacidad(r.motivo)) f.incapacidad++;
+    else f.inasistencia++;
   });
+  filas.forEach(f=>{ f.total=f.incapacidad+f.inasistencia+f.asistencia; });
 
-  const catalogo=(catalogs.especialidades_actividades||[]).filter(e=>e.activo!==false&&(!idsEsp.length||idsEsp.includes(e.id)))
-    .slice().sort((a,b)=>a.especialidad_es.localeCompare(b.especialidad_es));
-  const filas:AsistMatrizFila[]=[];
-  catalogo.forEach(cat=>{
-    const zh=zhEspecialidad(cat.especialidad_es);
-    // LIDER y ESPECIALIDAD: organización fija por especialidad. Quién lideró CADA actividad ese día va en Supervisor.
-    const especialidadDisplay=zh?`${cat.especialidad_es.toUpperCase()} / ${zh}`:cat.especialidad_es.toUpperCase();
-    const liderDisplay=liderEstaticoEspecialidad(cat.especialidad_es);
-    const instancias=instanciasPorCatalogo.get(cat.id)||[];
-    if(!instancias.length){
-      filas.push({especialidadDisplay,liderDisplay,actividad_es:cat.actividad_es,ubicacion:'',supervisorDisplay:'',counts:{},total:0});
-      return;
-    }
-    instancias.forEach(inst=>{
-      const areaRow=catalogs.areas.find(ar=>ar.id===inst.area_id as string);
-      const areasAdic=((inst.areas_adicionales as string[])||[]).map(id=>catalogs.areas.find(ar=>ar.id===id)?.area_es||id);
-      const ubicacion=areasAdic.length?`${areaRow?.area_es||''} + ${areasAdic.join(', ')}`:(areaRow?.area_es||'');
-      const liderInstancia=lideres.find(l=>l.id===inst.lider_id as string);
-      const enAct=presentesPorAct.get(inst.id as string)||new Map<string,Record<string,unknown>>();
-      const liderAsistio=!!liderInstancia&&enAct.has(liderInstancia.documento);
-      const liderInstZh=liderInstancia?zhCargo(liderInstancia.cargo_es):'';
-      const supervisorDisplay=liderAsistio&&liderInstancia
-        ?`${liderInstancia.nombre} / ${liderInstancia.cargo_es}${liderInstZh?(' / '+liderInstZh):''}`:'';
-      const counts:Record<string,string[]>={};
-      enAct.forEach(a=>{
-        const k=keyCargo(infoDe(a).cargo);
-        if(!counts[k]) counts[k]=[];
-        counts[k].push(a.documento_personal as string);
-      });
-      const total=Object.values(counts).reduce((s,arr)=>s+arr.length,0);
-      filas.push({especialidadDisplay,liderDisplay,actividad_es:cat.actividad_es,ubicacion,supervisorDisplay,counts,total});
-    });
-  });
-
-  // Ausentes: marcados "no asistió" y no presentes en ninguna otra actividad. Una vez por persona.
-  const ausCounts:Record<string,string[]>={};
-  const motivos:Record<string,number>={};
-  const yaAusente=new Set<string>();
-  asist.filter(a=>!a.asistio).forEach(a=>{
-    const {doc,cargo}=infoDe(a);
-    if(presentes.has(doc)||yaAusente.has(doc)) return;
-    yaAusente.add(doc);
-    const k=keyCargo(cargo);
-    if(!ausCounts[k]) ausCounts[k]=[];
-    ausCounts[k].push(doc);
-    const cat=motivoCategoria(a.motivo_ausencia as string);
-    motivos[cat]=(motivos[cat]||0)+1;
-  });
-  // En el reporte solo va CUÁNTOS no asistieron (justificado o no); el motivo queda en la pantalla de Asistencia.
-  const ausentes:AsistMatrizFila={especialidadDisplay:'',liderDisplay:'',actividad_es:'NO ASISTIÓ / 缺勤',ubicacion:'',supervisorDisplay:'',counts:ausCounts,total:yaAusente.size};
-
-  const totalesPorCargo:Record<string,number>={};
-  cargos.keys.forEach(k=>{ const s=new Set<string>(); filas.forEach(f=>(f.counts[k]||[]).forEach(d=>s.add(d))); totalesPorCargo[k]=s.size; });
-
-  const repetidos=[...vecesPresente.entries()].filter(([,v])=>v>1).map(([doc,veces])=>{
-    const a=asist.find(x=>x.documento_personal===doc)!; return {nombre:infoDe(a).nombre,veces};
-  }).sort((a,b)=>b.veces-a.veces||a.nombre.localeCompare(b.nombre,'es'));
-
-  const registrados=new Set(asist.map(a=>a.documento_personal as string));
-  const activosMap=new Map<string,string>();
-  persCat.filter(p=>p.activo!==false).forEach(p=>activosMap.set(p.documento,p.documento));
-  lideres.filter(l=>l.activo!==false).forEach(l=>activosMap.set(l.documento,l.documento));
-  const activos=[...activosMap.values()].map(documento=>({documento}));
+  const suma=(k:'incapacidad'|'inasistencia'|'asistencia'|'total')=>filas.reduce((s,f)=>s+f[k],0);
+  const registrados=new Set(porDoc.keys());
+  const activos=new Set<string>();
+  persCat.filter(p=>p.activo!==false).forEach(p=>activos.add(p.documento));
+  lideres.filter(l=>l.activo!==false).forEach(l=>activos.add(l.documento));
   const porEspecialidad=idsEsp.length>0;
   return {
-    cargos,filas,ausentes,motivos,repetidos,totalesPorCargo,
-    asistieron:presentes.size, noAsistieron:yaAusente.size,
+    cargos,filas,
+    incapacidad:suma('incapacidad'),inasistencia:suma('inasistencia'),asistencia:suma('asistencia'),total:suma('total'),
     // "Sin registrar" solo tiene sentido para todo el proyecto (el catálogo de personal no tiene especialidad).
-    personalCatalogo:porEspecialidad?presentes.size+yaAusente.size:activos.length,
-    sinRegistrar:porEspecialidad?0:activos.filter(p=>!registrados.has(p.documento)).length,
+    personalCatalogo:porEspecialidad?suma('total'):activos.size,
+    sinRegistrar:porEspecialidad?0:[...activos].filter(d=>!registrados.has(d)).length,
     alcance,porEspecialidad,
   };
 }
 
 const CENTER_MID_WRAP:Partial<ExcelJS.Alignment> = {horizontal:'center', vertical:'middle', wrapText:true};
+const RELLENO=(argb:string):ExcelJS.Fill=>({type:'pattern',pattern:'solid',fgColor:{argb}});
 
-// Formato del cliente (Notas/Reporte personal diario 01.xlsx): LIDER, ESPECIALIDAD, ACTIVIDAD,
-// UBICACIÓN, SUPERVISOR, un cargo por columna (texto rotado) y Total; bilingüe ES / 中文.
+function fechaDMY(iso:string){ const [y,m,d]=iso.split('-'); return `${d}/${m}/${y}`; }
+
+// Excel con el mismo diseño del formato de la obra (encabezado bilingüe, cargos en vertical con
+// fondo salmón, Incapacidad azul, Inasistencia amarilla, Asistencia verde, celdas combinadas).
 function buildAsistenciaDiariaSheet(
   wb:ExcelJS.Workbook, sheetName:string, rep:ReporteAsistDia, fecha:string,
   residente:string, coordinador:string,
 ):void{
   const {filas,cargos}=rep;
-  const ws=wb.addWorksheet(sheetName);
-  const N=5+cargos.nombres.length+1;
-  const COL_LIDER=1, COL_ESP=2, COL_ACT=3, COL_UBIC=4, COL_SUP=5, COL_CARGO_INI=6, COL_TOTAL=N;
-  const W_LIDER=20.8, W_ESP=16.6, W_ACT=57.9, W_UBIC=26, W_SUP=26;
-  ws.columns=[
-    {width:W_LIDER},{width:W_ESP},{width:W_ACT},{width:W_UBIC},{width:W_SUP},
-    ...cargos.nombres.map(()=>({width:5.4})),
-    {width:11.2},
-  ];
-  function estimarLineas(valor:string, anchoCol:number):number{
-    if(!valor) return 1;
-    const charsPorLinea=Math.max(6,Math.round(anchoCol*1.8));
-    return Math.max(1,Math.ceil(valor.length/charsPorLinea));
-  }
+  const ws=wb.addWorksheet(sheetName,{pageSetup:{orientation:'portrait',fitToPage:true,fitToWidth:1,fitToHeight:0,paperSize:9}});
+  const NC=cargos.nombres.length;
+  const COL_LIDER=1, COL_ESP=2, COL_ACT=3, COL_SUP=5, COL_CARGO_INI=6;
+  const COL_INC=COL_CARGO_INI+NC, COL_INA=COL_INC+1, COL_ASI=COL_INC+2, COL_TOT=COL_INC+3, N=COL_TOT;
+  const W_LIDER=18, W_ESP=14, W_ACT=34, W_UBIC=22, W_SUP=24;
+  ws.columns=[{width:W_LIDER},{width:W_ESP},{width:W_ACT},{width:W_UBIC},{width:W_SUP},...cargos.nombres.map(()=>({width:4.6})),{width:5.4},{width:5.4},{width:5.4},{width:8}];
+  const lineas=(v:string,w:number)=>!v?1:Math.max(1,Math.ceil(v.length/Math.max(6,Math.round(w*1.7))));
 
-  ws.addRow([]).height=16.2;
-  const tituloRow=ws.addRow(['REPORTE DE DISTRIBUCIÓN DIARIA DEL PERSONAL / 每日人员分布报告']);
-  tituloRow.height=29.4;
-  ws.mergeCells(tituloRow.number,1,tituloRow.number,N-10);
-  ws.getCell(tituloRow.number,N-9).value='FECHA / 日期';
-  ws.mergeCells(tituloRow.number,N-9,tituloRow.number,N-4);
-  ws.getCell(tituloRow.number,N-3).value=fecha;
-  ws.mergeCells(tituloRow.number,N-3,tituloRow.number,N);
-  for(let c=1;c<=N;c++){ const cell=ws.getCell(tituloRow.number,c); cell.font={size:22}; cell.alignment=CENTER_MID_WRAP; }
-  bordeExterior(ws,tituloRow.number,1,tituloRow.number,N,'medium');
-  ws.getCell(tituloRow.number,N-9).border={...ws.getCell(tituloRow.number,N-9).border,left:{style:'thin'}};
-  ws.getCell(tituloRow.number,N-3).border={...ws.getCell(tituloRow.number,N-3).border,left:{style:'thin'}};
+  // Título
+  const t=ws.addRow(['REPORTE DE DISTRIBUCIÓN DIARIA DEL PERSONAL / 每日人员分布报告']);
+  t.height=30;
+  const cFecha=Math.max(COL_SUP+1,N-7);
+  ws.mergeCells(t.number,1,t.number,cFecha-1);
+  ws.getCell(t.number,cFecha).value='FECHA / 日期';
+  ws.mergeCells(t.number,cFecha,t.number,N-3);
+  ws.getCell(t.number,N-2).value=fechaDMY(fecha);
+  ws.mergeCells(t.number,N-2,t.number,N);
+  for(let c=1;c<=N;c++){ const cell=ws.getCell(t.number,c); cell.font={size:18}; cell.alignment=CENTER_MID_WRAP; }
+  bordeExterior(ws,t.number,1,t.number,N,'medium');
+  ws.addRow([]).height=6;
 
-  // Resumen del día
-  const resumen=ws.addRow([`${rep.alcance}   ·   Asistieron: ${rep.asistieron}   ·   No asistieron: ${rep.noAsistieron}${rep.porEspecialidad?'':`   ·   Personal del proyecto: ${rep.personalCatalogo}   ·   Sin registrar: ${rep.sinRegistrar}`}`]);
-  ws.mergeCells(resumen.number,1,resumen.number,N);
-  resumen.height=20; resumen.getCell(1).font={size:12,bold:true}; resumen.getCell(1).alignment={vertical:'middle'};
-
-  const zhRow=ws.addRow(['负责人','专业','工作内容','位置','主管',...cargos.nombres.map(c=>zhCargo(c)),'总计']);
-  zhRow.height=46.8;
-  const esRow=ws.addRow(['LIDER','ESPECIALIDAD','ACTIVIDAD','UBICACIÓN','SUPERVISOR',...cargos.nombres,'Total']);
-  esRow.height=93;
+  // Encabezados (chino arriba, español abajo)
+  const zh=['负责人','专业','工作内容','位置','主管',...cargos.nombres.map(zhCargoFormato),'病假','缺勤','出勤','总计'];
+  const es=['LIDER','ESPECIALIDAD','ACTIVIDAD','UBICACIÓN','SUPERVISOR',...cargos.nombres,'Incapacidad','Inasistencia','Asistencia','Total'];
+  const zhRow=ws.addRow(zh); zhRow.height=44;
+  const esRow=ws.addRow(es); esRow.height=96;
+  const colorCol=(c:number)=>c===COL_INC?'FFDDEBF7':c===COL_INA?'FFFFFF00':c===COL_ASI?'FF92D050':(c>=COL_CARGO_INI&&c<COL_INC)?'FFF8CBAD':'';
   [zhRow,esRow].forEach(row=>{
     for(let c=1;c<=N;c++){
-      const esCargoNumerico=c>=COL_CARGO_INI&&c<COL_TOTAL;
+      const vertical=c>=COL_CARGO_INI&&c<COL_TOT;
       const cell=ws.getCell(row.number,c);
-      cell.font={size:esCargoNumerico?10:12};
-      cell.alignment=esCargoNumerico?{horizontal:'center',vertical:'middle',wrapText:true,textRotation:90}:CENTER_MID_WRAP;
+      cell.font={size:vertical?9:11,bold:row===esRow&&!vertical};
+      cell.alignment=vertical?{horizontal:'center',vertical:'middle',wrapText:true,textRotation:90}:CENTER_MID_WRAP;
+      const fondo=colorCol(c); if(fondo) cell.fill=RELLENO(fondo);
     }
   });
   bordeRango(ws,zhRow.number,1,esRow.number,N);
   bordeExterior(ws,zhRow.number,1,esRow.number,N,'medium');
-  for(let c=1;c<=N;c++) ws.getCell(esRow.number,c).border={...ws.getCell(esRow.number,c).border,bottom:{style:'medium'}};
 
-  const firstDataRow=ws.rowCount+1;
+  // Filas
+  const primera=ws.rowCount+1;
+  if(!filas.length){
+    const r=ws.addRow(['Sin actividades planeadas para esta fecha']); ws.mergeCells(r.number,1,r.number,N); r.getCell(1).alignment=CENTER_MID_WRAP;
+  }
   filas.forEach(f=>{
-    const row=ws.addRow([
-      f.liderDisplay, f.especialidadDisplay, f.actividad_es, f.ubicacion, f.supervisorDisplay,
-      ...cargos.keys.map(k=>f.counts[k]?.length||''), f.total||'',
-    ]);
-    const lineas=Math.max(estimarLineas(f.ubicacion,W_UBIC),estimarLineas(f.supervisorDisplay,W_SUP),estimarLineas(f.liderDisplay,W_LIDER),estimarLineas(f.especialidadDisplay,W_ESP),1);
-    row.height=Math.max(24.6,lineas*15);
-    for(let c=1;c<=N;c++) ws.getCell(row.number,c).alignment=c===COL_ACT?{vertical:'middle'}:CENTER_MID_WRAP;
+    const r=ws.addRow([f.liderDisplay,f.especialidadDisplay,f.actividad_es,f.ubicacion,f.supervisorDisplay,
+      ...cargos.keys.map(k=>f.counts[k]||''),f.incapacidad||'',f.inasistencia||'',f.asistencia,f.total]);
+    r.height=Math.max(28,Math.max(lineas(f.ubicacion,W_UBIC),lineas(f.supervisorDisplay,W_SUP),lineas(f.actividad_es,W_ACT))*13);
+    for(let c=1;c<=N;c++){
+      const cell=ws.getCell(r.number,c);
+      cell.font={size:c<=COL_SUP?9:10};
+      cell.alignment=c===COL_ACT?{vertical:'middle',wrapText:true}:CENTER_MID_WRAP;
+    }
   });
-  const lastDataRow=ws.rowCount;
-  bordeRango(ws,firstDataRow,1,lastDataRow,N);
-  bordeExterior(ws,firstDataRow,1,lastDataRow,N,'medium');
-
-  function mergeConsecutivos(col:number, keyEn:(i:number)=>string, esVacio?:(i:number)=>boolean){
-    let inicio=0;
+  const ultima=ws.rowCount;
+  bordeRango(ws,primera,1,ultima,N);
+  bordeExterior(ws,primera,1,ultima,N,'medium');
+  function combinar(col:number,clave:(i:number)=>string){
+    let ini=0;
     for(let i=0;i<filas.length;i++){
-      const esUltima=i===filas.length-1;
-      if(esUltima||keyEn(i)!==keyEn(i+1)){
-        const vacia=esVacio?esVacio(i):!keyEn(i);
-        if(i>inicio&&!vacia) ws.mergeCells(firstDataRow+inicio,col,firstDataRow+i,col);
-        inicio=i+1;
+      if(i===filas.length-1||clave(i)!==clave(i+1)){
+        if(i>ini&&clave(i)) ws.mergeCells(primera+ini,col,primera+i,col);
+        ini=i+1;
       }
     }
   }
-  mergeConsecutivos(COL_LIDER,i=>filas[i].liderDisplay);
-  mergeConsecutivos(COL_ESP,i=>filas[i].especialidadDisplay);
-  mergeConsecutivos(COL_ACT,i=>filas[i].actividad_es);
-  mergeConsecutivos(COL_UBIC,i=>`${filas[i].actividad_es}||${filas[i].ubicacion}`,i=>!filas[i].ubicacion);
+  combinar(COL_LIDER,i=>filas[i].liderDisplay);
+  combinar(COL_ESP,i=>filas[i].especialidadDisplay);
+  combinar(COL_ACT,i=>`${filas[i].especialidadDisplay}||${filas[i].actividad_es}`);
 
-  // Filas finales: NO ASISTIÓ, TOTAL ASISTIERON (sin duplicar) y TOTAL REPORTADO.
-  const filaFinal=(etiqueta:string,valores:(string|number)[],total:number,fondo:string,detalle='')=>{
-    const r=ws.addRow([etiqueta,'','',detalle,'',...valores,total]);
-    ws.mergeCells(r.number,1,r.number,3);
-    ws.mergeCells(r.number,4,r.number,5);
-    r.height=26;
-    for(let c=1;c<=N;c++){
-      const cell=ws.getCell(r.number,c);
-      cell.font={bold:true,size:c===COL_TOTAL?14:11};
-      cell.alignment=c<=3?{vertical:'middle',horizontal:'left'}:CENTER_MID_WRAP;
-      cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:fondo}};
-    }
-    bordeRango(ws,r.number,1,r.number,N);
-    bordeExterior(ws,r.number,1,r.number,N,'medium');
-  };
-  filaFinal('NO ASISTIÓ / 缺勤',cargos.keys.map(k=>rep.ausentes.counts[k]?.length||''),rep.noAsistieron,'FFFDECEF');
-  filaFinal('TOTAL ASISTIERON / 出勤总计 (cada persona una vez)',cargos.keys.map(k=>rep.totalesPorCargo[k]||''),rep.asistieron,'FFE7F5EC');
-  filaFinal('TOTAL REPORTADO / 报告总计',cargos.keys.map(k=>((rep.totalesPorCargo[k]||0)+(rep.ausentes.counts[k]?.length||0))||''),rep.asistieron+rep.noAsistieron,'FFE8F0FB');
+  // Total
+  const tot=ws.addRow([]);
+  ws.getCell(tot.number,COL_INC-2).value='Total';
+  ws.mergeCells(tot.number,COL_INC-2,tot.number,COL_INC-1);
+  ws.getCell(tot.number,COL_INC).value=rep.incapacidad;
+  ws.getCell(tot.number,COL_INA).value=rep.inasistencia;
+  ws.getCell(tot.number,COL_ASI).value=rep.asistencia;
+  ws.getCell(tot.number,COL_TOT).value=rep.total;
+  for(let c=COL_INC-2;c<=N;c++){ const cell=ws.getCell(tot.number,c); cell.font={bold:true,size:11}; cell.alignment=CENTER_MID_WRAP; }
+  bordeExterior(ws,tot.number,1,tot.number,N,'medium');
 
-  if(rep.repetidos.length){
-    ws.addRow([]);
-    const r=ws.addRow([`Personas en más de una actividad (aparecen en cada una, pero cuentan una sola vez en los totales): ${rep.repetidos.map(x=>`${x.nombre} (${x.veces})`).join(' · ')}`]);
-    ws.mergeCells(r.number,1,r.number,N);
-    r.getCell(1).alignment={wrapText:true,vertical:'top'};
-    r.height=Math.max(20,Math.ceil(r.getCell(1).value!.toString().length/180)*15);
-  }
-
+  // Firmas
   ws.addRow([]);
-  const resRowNum=ws.rowCount+1;
-  ws.addRow(['RESIDENTE AMBIENTAL\n环境驻场工程师','',residente]);
-  ws.mergeCells(resRowNum,COL_LIDER,resRowNum,COL_ESP);
-  const coordRowNum=ws.rowCount+1;
-  ws.addRow(['COORDINADOR AMBIENTAL\n环境协调员','',coordinador]);
-  ws.mergeCells(coordRowNum,COL_LIDER,coordRowNum,COL_ESP);
-  [resRowNum,coordRowNum].forEach(r=>{
-    for(let c=1;c<=3;c++) ws.getCell(r,c).alignment=CENTER_MID_WRAP;
-    bordeExterior(ws,r,1,r,3,'medium');
+  const r1=ws.addRow(['RESIDENTE AMBIENTAL / 环境驻场工程师','',residente]);
+  const r2=ws.addRow(['COORDINADOR AMBIENTAL / 环境协调员','',coordinador]);
+  [r1,r2].forEach(r=>{
+    ws.mergeCells(r.number,1,r.number,2);
+    ws.mergeCells(r.number,3,r.number,4);
+    for(let c=1;c<=4;c++){ ws.getCell(r.number,c).alignment=CENTER_MID_WRAP; ws.getCell(r.number,c).font={size:9}; }
+    bordeRango(ws,r.number,1,r.number,4);
   });
 }
 
@@ -2254,92 +2193,54 @@ function ActCard({index,act,catalogs,maquinaria,blockedMap,readOnly,otherUsedPer
 function imprimirAsistenciaDia(win:Window, rep:ReporteAsistDia, fecha:string, residente:string, coordinador:string){
   const {filas,cargos}=rep;
   const esc=(t:string)=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c] as string));
-  const [y,m,d]=fecha.split('-').map(Number);
-  const fl=new Date(y,m-1,d).toLocaleDateString('es-CO',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
-  const fechaLargaTxt=fl.charAt(0).toUpperCase()+fl.slice(1);
   const css=`
     *{box-sizing:border-box;margin:0;padding:0}
-    body{font-family:Inter,Arial,sans-serif;font-size:9px;color:#0f1729;padding:0}
-    .band{background:#003b7a;color:#fff;padding:14px 18px;display:flex;align-items:center;gap:14px}
-    .band img{height:44px;width:44px;background:#fff;border-radius:8px;padding:3px}
-    .band h1{font-size:17px;letter-spacing:-.01em}
-    .band .zh{font-size:11px;opacity:.8;margin-left:6px;font-weight:400}
-    .band p{font-size:11px;opacity:.9;margin-top:2px}
-    .wrap{padding:12px 18px}
-    .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px}
-    .kpi{border:1px solid #dde1e6;border-radius:8px;padding:8px 10px;background:#f8fafc}
-    .kpi b{display:block;font-size:20px;line-height:1.1}
-    .kpi span{font-size:9px;color:#5b6478}
-    .v{color:#1d7a46}.r{color:#d7263d}.n{color:#b45309}
-    .motivos{font-size:9px;color:#5b6478;margin:-6px 0 10px}
-    table.mt{width:100%;border-collapse:collapse}
-    table.mt th,table.mt td{border:1px solid #cbd5e1;padding:3px 4px;text-align:center}
-    table.mt th{background:#f1f5f9;font-size:7.5px}
-    table.mt th .zh{display:block;font-size:7px;color:#64748b;font-weight:400}
-    table.mt td:nth-child(1),table.mt td:nth-child(3){text-align:left}
-    .cero{color:#cbd5e1}
-    tr.aus td{background:#fdecef;font-weight:bold}
-    tr.tot td{background:#e7f5ec;font-weight:bold}
-    tr.rep td{background:#e8f0fb;font-weight:bold}
-    .nota{margin-top:8px;font-size:9px;color:#334155;border-left:3px solid #ffd23f;padding:4px 8px;background:#fff7d9}
-    .ftr2{display:flex;gap:40px;margin-top:16px;font-size:10px}
-    .ftr2 .zh{font-size:8px;color:#666;display:block}
-    .gen{margin-top:12px;font-size:8px;color:#8a93a6}
-    @page{size:A4 landscape;margin:8mm}
+    body{font-family:Arial,sans-serif;font-size:8px;color:#111;padding:10px}
+    table{width:100%;border-collapse:collapse}
+    td,th{border:1px solid #444;padding:2px 3px;text-align:center;vertical-align:middle}
+    .tit td{font-size:14px;padding:6px;border:2px solid #111}
+    th{font-weight:normal;font-size:7.5px}
+    th.v{writing-mode:vertical-rl;transform:rotate(180deg);height:92px;white-space:normal;line-height:1.05;padding:2px 1px;width:16px}
+    th.zh{font-size:7px;height:auto}
+    .c{background:#f8cbad}.inc{background:#ddebf7}.ina{background:#ffff00}.asi{background:#92d050}
+    td.txt{font-size:7.5px}
+    td.act{text-align:left}
+    tr.tot td{font-weight:bold;border-top:2px solid #111}
+    .firmas{margin-top:10px;width:auto}
+    .firmas td{font-size:8px;padding:3px 10px;text-align:left}
+    @page{size:A4 portrait;margin:6mm}
   `;
-  function rowspans(keyEn:(i:number)=>string, esVacio?:(i:number)=>boolean):number[]{
-    const spans=new Array(filas.length).fill(0);
-    let inicio=0;
-    for(let i=0;i<filas.length;i++){
-      if(i===filas.length-1||keyEn(i)!==keyEn(i+1)){
-        const vacia=esVacio?esVacio(i):!keyEn(i);
-        spans[inicio]=vacia?1:(i-inicio+1);
-        inicio=i+1;
-      }
-    }
-    return spans;
+  function rowspans(clave:(i:number)=>string):number[]{
+    const s=new Array(filas.length).fill(0); let ini=0;
+    for(let i=0;i<filas.length;i++){ if(i===filas.length-1||clave(i)!==clave(i+1)){ s[ini]=clave(i)?(i-ini+1):1; if(!clave(i)) for(let k=ini+1;k<=i;k++) s[k]=1; ini=i+1; } }
+    return s;
   }
-  const liderSpans=rowspans(i=>filas[i].liderDisplay);
-  const espSpans=rowspans(i=>filas[i].especialidadDisplay);
-  const actSpans=rowspans(i=>filas[i].actividad_es);
-  const ubicSpans=rowspans(i=>`${filas[i].actividad_es}||${filas[i].ubicacion}`,i=>!filas[i].ubicacion);
-  const num=(n:number)=>n?`${n}`:'<span class=cero>0</span>';
-  const td=(span:number,txt:string)=>span>0?`<td${span>1?` rowspan="${span}"`:''}>${esc(txt)}</td>`:'';
-  const filasHtml=filas.map((f,i)=>{
-    const cols=cargos.keys.map(k=>`<td>${num(f.counts[k]?.length||0)}</td>`).join('');
-    return `<tr>${td(liderSpans[i],f.liderDisplay)}${td(espSpans[i],f.especialidadDisplay)}${td(actSpans[i],f.actividad_es)}${td(ubicSpans[i],f.ubicacion)}<td>${esc(f.supervisorDisplay)}</td>${cols}<td><strong>${num(f.total)}</strong></td></tr>`;
-  }).join('');
-  const headCols=cargos.nombres.map(c=>`<th>${esc(c)}<span class="zh">${esc(zhCargo(c))}</span></th>`).join('');
-  const fila=(clase:string,etq:string,vals:number[],total:number,det='')=>`<tr class=${clase}><td colspan="3">${etq}</td><td colspan="2">${esc(det)}</td>${vals.map(v=>`<td>${num(v)}</td>`).join('')}<td>${total}</td></tr>`;
-  const ausVals=cargos.keys.map(k=>rep.ausentes.counts[k]?.length||0);
-  const totVals=cargos.keys.map(k=>rep.totalesPorCargo[k]||0);
-  const logo=`${window.location.origin}/icons/icon-192.png`;
-  const html=`<!DOCTYPE html><html lang=es><head><meta charset=UTF-8><title>Distribución diaria del personal ${fecha}</title><style>${css}</style></head><body>
-    <div class=band><img src="${logo}" alt="" onerror="this.style.display='none'"><div><h1>Distribución diaria del personal <span class=zh>每日人员分布报告</span></h1><p>${esc(fechaLargaTxt)} · ${esc(rep.alcance)}</p></div></div>
-    <div class=wrap>
-      <div class=kpis>
-        <div class=kpi><b>${rep.asistieron+rep.noAsistieron}</b><span>Personal reportado hoy</span></div>
-        <div class=kpi><b class=v>${rep.asistieron}</b><span>Asistieron (cada persona una vez)</span></div>
-        <div class=kpi><b class=r>${rep.noAsistieron}</b><span>No asistieron</span></div>
-        ${rep.porEspecialidad?`<div class=kpi><b>${esc(rep.alcance)}</b><span>Especialidad</span></div>`:`<div class=kpi><b class=n>${rep.sinRegistrar}</b><span>Sin registrar (de ${rep.personalCatalogo} en el proyecto)</span></div>`}
-      </div>
-      <table class=mt><thead><tr><th>LIDER<span class=zh>负责人</span></th><th>ESPECIALIDAD<span class=zh>专业</span></th><th>ACTIVIDAD<span class=zh>工作内容</span></th><th>UBICACIÓN<span class=zh>位置</span></th><th>SUPERVISOR<span class=zh>主管</span></th>${headCols}<th>Total<span class=zh>总计</span></th></tr></thead>
-      <tbody>${filasHtml||`<tr><td colspan="${6+cargos.keys.length}">Sin actividades en el catálogo</td></tr>`}
-      ${fila('aus','NO ASISTIÓ / 缺勤',ausVals,rep.noAsistieron)}
-      ${fila('tot','TOTAL ASISTIERON / 出勤总计',totVals,rep.asistieron,'Cada persona cuenta una vez')}
-      ${fila('rep','TOTAL REPORTADO / 报告总计',totVals.map((v,i)=>v+ausVals[i]),rep.asistieron+rep.noAsistieron)}
-      </tbody></table>
-      ${rep.repetidos.length?`<div class=nota><b>Personas en más de una actividad</b> (aparecen en cada una, pero cuentan una sola vez en los totales): ${esc(rep.repetidos.map(x=>`${x.nombre} (${x.veces})`).join(' · '))}</div>`:''}
-      <div class=ftr2>
-        <div><strong>RESIDENTE AMBIENTAL</strong><span class="zh">环境驻场工程师</span><div>${esc(residente)||'—'}</div></div>
-        <div><strong>COORDINADOR AMBIENTAL</strong><span class="zh">环境协调员</span><div>${esc(coordinador)||'—'}</div></div>
-      </div>
-      <p class=gen>Powerchina · PDS 360 · Generado ${esc(new Date().toLocaleString('es-CO'))}</p>
-    </div>
+  const spL=rowspans(i=>filas[i].liderDisplay), spE=rowspans(i=>filas[i].especialidadDisplay), spA=rowspans(i=>`${filas[i].especialidadDisplay}||${filas[i].actividad_es}`);
+  const celda=(span:number,txt:string,clase='txt')=>span>0?`<td class="${clase}"${span>1?` rowspan="${span}"`:''}>${esc(txt)}</td>`:'';
+  const n=(v:number)=>v?String(v):'';
+  const filasHtml=filas.map((f,i)=>`<tr>${celda(spL[i],f.liderDisplay)}${celda(spE[i],f.especialidadDisplay)}${celda(spA[i],f.actividad_es,'txt act')}<td class=txt>${esc(f.ubicacion)}</td><td class=txt>${esc(f.supervisorDisplay)}</td>${cargos.keys.map(k=>`<td>${n(f.counts[k]||0)}</td>`).join('')}<td>${n(f.incapacidad)}</td><td>${n(f.inasistencia)}</td><td>${f.asistencia}</td><td><b>${f.total}</b></td></tr>`).join('');
+  const zhCols=cargos.nombres.map(c=>`<th class="zh c">${esc(zhCargoFormato(c))}</th>`).join('');
+  const esCols=cargos.nombres.map(c=>`<th class="v c">${esc(c)}</th>`).join('');
+  const ncol=5+cargos.nombres.length+4;
+  const html=`<!DOCTYPE html><html lang=es><head><meta charset=UTF-8><title>Reporte de distribución diaria del personal ${fecha}</title><style>${css}</style></head><body>
+    <table>
+      <tr class=tit><td colspan="${ncol-7}">REPORTE DE DISTRIBUCIÓN DIARIA DEL PERSONAL / 每日人员分布报告</td><td colspan="4">FECHA / 日期</td><td colspan="3">${fechaDMY(fecha)}</td></tr>
+      <tr><td colspan="${ncol}" style="border:none;height:4px"></td></tr>
+      <tr><th class=zh>负责人</th><th class=zh>专业</th><th class=zh>工作内容</th><th class=zh>位置</th><th class=zh>主管</th>${zhCols}<th class="zh inc">病假</th><th class="zh ina">缺勤</th><th class="zh asi">出勤</th><th class=zh>总计</th></tr>
+      <tr><th>LIDER</th><th>ESPECIALIDAD</th><th>ACTIVIDAD</th><th>UBICACIÓN</th><th>SUPERVISOR</th>${esCols}<th class="v inc">Incapacidad</th><th class="v ina">Inasistencia</th><th class="v asi">Asistencia</th><th>Total</th></tr>
+      ${filasHtml||`<tr><td colspan="${ncol}">Sin actividades planeadas para esta fecha</td></tr>`}
+      <tr class=tot><td colspan="${ncol-4}" style="text-align:right">Total${rep.porEspecialidad?` · ${esc(rep.alcance)}`:''}</td><td>${rep.incapacidad}</td><td>${rep.inasistencia}</td><td>${rep.asistencia}</td><td>${rep.total}</td></tr>
+    </table>
+    <table class=firmas>
+      <tr><td><b>RESIDENTE AMBIENTAL</b> 环境驻场工程师</td><td>${esc(residente)||'—'}</td></tr>
+      <tr><td><b>COORDINADOR AMBIENTAL</b> 环境协调员</td><td>${esc(coordinador)||'—'}</td></tr>
+    </table>
+    ${rep.porEspecialidad?'':`<p style="margin-top:6px;color:#555">Personal sin registrar hoy: ${rep.sinRegistrar} de ${rep.personalCatalogo} en los catálogos.</p>`}
   </body></html>`;
   // open() reemplaza el aviso "Generando reporte…" y deja el documento en modo estándar (con doctype).
   win.document.open();win.document.write(html);win.document.close();setTimeout(()=>win.print(),700);
 }
+
 
 // ── RESUMEN "TOTAL DEL PERSONAL Y ASISTENCIA DE HOY" ──────────────
 // Se calcula en vivo con lo marcado en pantalla. Cada persona cuenta una sola vez aunque esté en
