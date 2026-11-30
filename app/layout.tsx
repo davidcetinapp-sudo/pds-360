@@ -1,7 +1,10 @@
 // app/layout.tsx
 import type { Metadata, Viewport } from 'next';
 import Script from 'next/script';
+import { Inter } from 'next/font/google';
 import './globals.css';
+
+const inter = Inter({ subsets: ['latin'], variable: '--font-inter', display: 'swap' });
 
 export const metadata: Metadata = {
   title: 'Powerchina - PDS 360',
@@ -29,13 +32,13 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="es">
+    <html lang="es" className={inter.variable}>
       <head>
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="mobile-web-app-capable" content="yes" />
         <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
       </head>
-      <body className="bg-slate-50 text-slate-900 antialiased">
+      <body className="bg-fondo text-tinta antialiased">
         {children}
         <Script id="sw-reg" strategy="afterInteractive">{`
           if ('serviceWorker' in navigator) {

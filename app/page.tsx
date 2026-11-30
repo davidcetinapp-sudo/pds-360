@@ -3,12 +3,13 @@ export const dynamic = 'force-dynamic';
 // Powerchina PDS 360 v2.2
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { supabase, type Profile, type UserRole } from '@/lib/supabase';
+import { Icono } from '@/components/Icono';
 import { ResponsiveContainer, RadialBarChart, RadialBar, PolarAngleAxis, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, BarChart, Bar, PieChart, Pie, Cell, Legend, ComposedChart, ReferenceLine } from 'recharts';
 import * as XLSX from 'xlsx';
 import ExcelJS from 'exceljs';
 
 // ── TIPOS ─────────────────────────────────────────────────────────
-type AppView = 'home'|'planear'|'asistencia'|'reporte'|'aprobacion'|'solicitudes'|'dashboard'|'informes'|'catalogos'|'maquinaria'|'config_act'|'usuarios';
+type AppView = 'home'|'especialidad'|'planear'|'asistencia'|'reporte'|'aprobacion'|'solicitudes'|'dashboard'|'informes'|'catalogos'|'maquinaria'|'config_act'|'usuarios';
 
 interface EspAct  { id:string; especialidad_es:string; especialidad_en:string; actividad_es:string; actividad_en:string; activo?:boolean; }
 interface Area     { id:string; area_es:string; area_en:string; activo?:boolean; }
@@ -630,8 +631,8 @@ function horasLost(ss:SuspItem[]):number {
     return a+Math.max(0,(fh+fm/60)-(ih+im/60));
   },0);
 }
-function emptyAct():ActForm {
-  return { uid:gid(), especialidad_id:'', actividad_id:'', area_id:'', areas_adicionales:[], lider_id:'', maquinaria_ids:[], rendimiento_esperado:'', observacion_es:'', observacion_en:'', personal:[] };
+function emptyAct(especialidad_id=''):ActForm {
+  return { uid:gid(), especialidad_id, actividad_id:'', area_id:'', areas_adicionales:[], lider_id:'', maquinaria_ids:[], rendimiento_esperado:'', observacion_es:'', observacion_en:'', personal:[] };
 }
 
 // ── APP ROOT ──────────────────────────────────────────────────────
@@ -644,6 +645,8 @@ export default function App() {
   const[notifs,setNotifs]=useState<Notif[]>([]);
   const[loading,setLoading]=useState(true);
   const[toast,setToast]=useState<{k:'ok'|'err'|'info';m:string}|null>(null);
+  // Especialidad en la que entró el usuario desde el inicio (Forestal, Fauna…): viaja a Planear, Asistencia y Reporte.
+  const[espActiva,setEspActiva]=useState('');
 
   useEffect(()=>{
     (async()=>{
@@ -731,11 +734,12 @@ export default function App() {
   return(
     <div className="min-h-screen flex flex-col">
       <Header user={u} onLogout={handleLogout} setView={cambiarVista} currentView={view} notifs={notifs} onReadNotifs={marcarLeidas}/>
-      <main className="flex-1 p-3 sm:p-5 max-w-7xl mx-auto w-full">
-        {view==='home'       &&<HomeScreen user={u} setView={cambiarVista} notifs={notifs}/>}
-        {view==='planear'    &&canPlanear&&<PlaneacionModule user={u} catalogs={catalogs} maquinaria={maquinaria} showToast={showToast} readOnly={u.rol==='cliente'}/>}
-        {view==='asistencia' &&canAsistencia&&<AsistenciaModule user={u} catalogs={catalogs} showToast={showToast} setView={cambiarVista}/>}
-        {view==='reporte'    &&canReporte&&<ReporteModule user={u} catalogs={catalogs} maquinaria={maquinaria} configActs={configActs} showToast={showToast} setView={cambiarVista}/>}
+      <main className="flex-1 p-3 sm:p-5 pb-28 md:pb-5 max-w-7xl mx-auto w-full">
+        {view==='home'       &&<HomeScreen user={u} setView={cambiarVista} notifs={notifs} catalogs={catalogs} onEntrarEsp={setEspActiva}/>}
+        {view==='especialidad'&&<EspecialidadHub user={u} catalogs={catalogs} espId={espActiva} setView={cambiarVista}/>}
+        {view==='planear'    &&canPlanear&&<PlaneacionModule key={espActiva} user={u} catalogs={catalogs} maquinaria={maquinaria} showToast={showToast} readOnly={u.rol==='cliente'} espInicial={espActiva}/>}
+        {view==='asistencia' &&canAsistencia&&<AsistenciaModule key={espActiva} user={u} catalogs={catalogs} showToast={showToast} setView={cambiarVista} espInicial={espActiva}/>}
+        {view==='reporte'    &&canReporte&&<ReporteModule key={espActiva} user={u} catalogs={catalogs} maquinaria={maquinaria} configActs={configActs} showToast={showToast} setView={cambiarVista} espInicial={espActiva}/>}
         {view==='aprobacion' &&canApprove&&<AprobacionModule user={u} catalogs={catalogs} configActs={configActs} showToast={showToast} onRefreshNotifs={()=>loadNotifs(u.id)}/>}
         {view==='solicitudes'&&canApprove&&<SolicitudesModule user={u} catalogs={catalogs} showToast={showToast}/>}
         {view==='dashboard'  &&canViewDashboard&&<DashboardModule catalogs={catalogs} configActs={configActs} showToast={showToast}/>}
@@ -746,72 +750,117 @@ export default function App() {
         {view==='usuarios'   &&u.rol==='admin'&&<UsuariosModule showToast={showToast}/>}
       </main>
       <Toast toast={toast}/>
-      <footer className="bg-slate-100 border-t text-center text-xs text-slate-500 py-2 no-print">Powerchina · PDS 360 · {new Date().getFullYear()}</footer>
+      <MenuInferior user={u} currentView={view} setView={cambiarVista}/>
+      <footer className="hidden md:block border-t border-linea text-center text-xs text-tenue py-3 no-print">Powerchina · PDS 360 · {new Date().getFullYear()}</footer>
     </div>
   );
 }
 
+// ── IDENTIDAD VISUAL DE LAS ESPECIALIDADES ────────────────────────
+// Ícono y color por especialidad, reconocidos por su nombre (sin tildes ni mayúsculas).
+// Cualquier especialidad nueva que no esté aquí recibe un ícono y color genéricos.
+const ESTILO_ESP:{clave:string;icono:string;color:string}[]=[
+  {clave:'forestal',icono:'forestal',color:'#2f7d32'},
+  {clave:'fauna',icono:'fauna',color:'#b0672a'},
+  {clave:'epifit',icono:'epifitas',color:'#0f8a84'},
+  {clave:'arqueolog',icono:'arqueologia',color:'#b3471d'},
+  {clave:'abiotic',icono:'abiotico',color:'#4a6a8e'},
+  {clave:'ambiental',icono:'abiotico',color:'#4a6a8e'},
+  {clave:'sig',icono:'sig',color:'#1769aa'},
+  {clave:'social',icono:'social',color:'#7b3fa0'},
+];
+function estiloEsp(nombre:string){
+  const k=normKey(nombre||'');
+  return ESTILO_ESP.find(e=>k===e.clave||k.startsWith(e.clave))||{clave:k,icono:'hoy',color:'#003b7a'};
+}
+function IconoEsp({nombre,size=40}:{nombre:string;size?:number}){
+  const e=estiloEsp(nombre);
+  return <span className="grid place-items-center rounded-xl shrink-0" style={{width:size,height:size,background:`${e.color}1c`,color:e.color}}>
+    <Icono nombre={e.icono} className={size>=40?'':'w-[18px] h-[18px]'}/>
+  </span>;
+}
+
 // ── HEADER ────────────────────────────────────────────────────────
+interface TabDef{ key:AppView; label:string; icono:string; show:boolean; grupo:'dia'|'seguimiento'|'admin' }
+function tabsPara(user:Profile):TabDef[]{
+  const r=user.rol;
+  return [
+    {key:'home',       label:'Inicio',       icono:'inicio',     grupo:'dia',          show:true},
+    {key:'planear',    label:'Planear',      icono:'planeacion', grupo:'dia',          show:['admin','lider','tecnico','gerencia','cliente'].includes(r)},
+    {key:'asistencia', label:'Asistencia',   icono:'asistencia', grupo:'dia',          show:['admin','lider','tecnico','gerencia'].includes(r)},
+    {key:'reporte',    label:'Reporte',      icono:'reporte',    grupo:'dia',          show:['admin','lider','tecnico','gerencia'].includes(r)},
+    {key:'aprobacion', label:'Aprobar',      icono:'check',      grupo:'seguimiento',  show:['admin','lider'].includes(r)},
+    {key:'solicitudes',label:'Solicitudes',  icono:'charla',     grupo:'seguimiento',  show:['admin','lider'].includes(r)},
+    {key:'dashboard',  label:'Dashboard',    icono:'avance',     grupo:'seguimiento',  show:['admin','lider','tecnico','gerencia','visualizador'].includes(r)},
+    {key:'informes',   label:'Informes',     icono:'reporte',    grupo:'seguimiento',  show:['admin','lider','tecnico','gerencia'].includes(r)},
+    {key:'catalogos',  label:'Catálogos',    icono:'mas',        grupo:'admin',        show:r==='admin'},
+    {key:'maquinaria', label:'Maquinaria',   icono:'maquina',    grupo:'admin',        show:r==='admin'},
+    {key:'config_act', label:'Config. act.', icono:'planeacion', grupo:'admin', show:r==='admin'},
+    {key:'usuarios',   label:'Usuarios',     icono:'usuario',    grupo:'admin',        show:r==='admin'},
+  ];
+}
+const ROL_TEXTO:Record<string,string>={admin:'Administrador',lider:'Líder',tecnico:'Técnico',gerencia:'Gerencia',cliente:'Cliente',visualizador:'Visualizador'};
+function iniciales(nombre:string){ return (nombre||'?').split(/\s+/).filter(Boolean).slice(0,2).map(x=>x[0]).join('').toUpperCase(); }
+
 function Header({user,onLogout,setView,currentView,notifs,onReadNotifs}:{
   user:Profile; onLogout:()=>void; setView:(v:AppView)=>void;
   currentView:AppView; notifs:Notif[]; onReadNotifs:()=>void;
 }){
   const[showN,setShowN]=useState(false);
-  const tabs=[
-    {key:'home'      as AppView,label:'Inicio',     labelEn:'Home',       show:true},
-    {key:'planear'   as AppView,label:'Planear',    labelEn:'Planning',   show:['admin','lider','tecnico','gerencia','cliente'].includes(user.rol)},
-    {key:'asistencia'as AppView,label:'Asistencia', labelEn:'Attendance', show:['admin','lider','tecnico','gerencia'].includes(user.rol)},
-    {key:'reporte'   as AppView,label:'Reporte',    labelEn:'Report',     show:['admin','lider','tecnico','gerencia'].includes(user.rol)},
-    {key:'aprobacion'as AppView,label:'Aprobar',    labelEn:'Approve',    show:['admin','lider'].includes(user.rol)},
-    {key:'solicitudes'as AppView,label:'Solicitudes',labelEn:'Requests',  show:['admin','lider'].includes(user.rol)},
-    {key:'dashboard' as AppView,label:'Dashboard',  labelEn:'Dashboard',  show:['admin','lider','tecnico','gerencia','visualizador'].includes(user.rol)},
-    {key:'informes'  as AppView,label:'Informes',   labelEn:'Reports',    show:['admin','lider','tecnico','gerencia'].includes(user.rol)},
-    {key:'catalogos' as AppView,label:'Catálogos',  labelEn:'Catalogs',   show:user.rol==='admin'},
-    {key:'maquinaria'as AppView,label:'Maquinaria', labelEn:'Machinery',  show:user.rol==='admin'},
-    {key:'config_act'as AppView,label:'Config. Act.',labelEn:'Act. Config',show:user.rol==='admin'},
-    {key:'usuarios'  as AppView,label:'Usuarios',   labelEn:'Users',      show:user.rol==='admin'},
-  ];
+  const[showU,setShowU]=useState(false);
+  const tabs=tabsPara(user).filter(t=>t.show);
   return(
-    <header className="bg-[#003b7a] text-white shadow no-print">
-      <div className="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between gap-2 flex-wrap">
-        <div className="flex items-center gap-3">
-          <img src="/icons/icon-192.png" alt="PDS" className="h-8 w-auto bg-white rounded p-0.5"/>
-          <div><div className="font-bold text-base leading-tight">Powerchina · PDS 360</div><div className="text-xs text-blue-200">Plan · Develop · Succeed</div></div>
-        </div>
-        <div className="flex items-center gap-3">
+    <header className="bg-white/95 backdrop-blur border-b border-linea sticky top-0 z-30 no-print">
+      <div className="max-w-7xl mx-auto px-4 py-2.5 flex items-center justify-between gap-2">
+        <button onClick={()=>setView('home')} className="flex items-center gap-2.5 text-left" aria-label="Ir al inicio">
+          <img src="/icons/icon-192.png" alt="" className="h-9 w-9 rounded-lg object-contain bg-white border border-linea p-0.5"/>
+          <span className="leading-tight">
+            <span className="block font-extrabold text-marca text-[15px]">PDS 360</span>
+            <span className="block text-[11px] text-suave">Powerchina</span>
+          </span>
+        </button>
+        <div className="flex items-center gap-1.5">
           <div className="relative">
-            <button onClick={()=>{setShowN(!showN);if(!showN&&notifs.length)onReadNotifs();}} className="relative p-1.5 rounded-full hover:bg-blue-700 transition-colors">
-              <span className="text-lg">🔔</span>
-              {notifs.length>0&&<span className="absolute -top-0.5 -right-0.5 bg-rose-500 text-white text-xs w-4 h-4 rounded-full flex items-center justify-center font-bold">{notifs.length>9?'9+':notifs.length}</span>}
+            <button onClick={()=>{setShowN(!showN);setShowU(false);if(!showN&&notifs.length)onReadNotifs();}} aria-label={`Notificaciones (${notifs.length})`}
+              className="relative grid place-items-center w-10 h-10 rounded-full text-suave hover:bg-fondo">
+              <Icono nombre="campana" className="w-[22px] h-[22px]"/>
+              {notifs.length>0&&<span className="absolute top-0.5 right-0.5 bg-alerta text-white text-[10px] min-w-[18px] h-[18px] px-1 rounded-full grid place-items-center font-bold">{notifs.length>9?'9+':notifs.length}</span>}
             </button>
             {showN&&(
-              <div className="absolute right-0 top-10 w-80 bg-white rounded-lg shadow-xl border border-slate-200 z-50 max-h-80 overflow-y-auto">
-                <div className="p-3 border-b font-semibold text-slate-700 text-sm">Notificaciones ({notifs.length})</div>
-                {!notifs.length?<div className="p-4 text-sm text-slate-500 text-center">Sin notificaciones</div>:
+              <div className="absolute right-0 top-12 w-[min(20rem,calc(100vw-2rem))] card shadow-xl z-50 max-h-96 overflow-y-auto">
+                <div className="px-4 py-3 border-b border-linea font-semibold text-sm">Notificaciones</div>
+                {!notifs.length?<div className="p-5 text-sm text-suave text-center">Estás al día</div>:
                   notifs.map(n=>(
-                    <div key={n.id} className="p-3 border-b hover:bg-slate-50">
-                      <div className="font-medium text-sm text-slate-800">{n.titulo}</div>
-                      <div className="text-xs text-slate-500 mt-0.5">{n.mensaje}</div>
-                      <div className="text-xs text-slate-400 mt-1">{new Date(n.created_at).toLocaleString('es-CO')}</div>
+                    <div key={n.id} className="px-4 py-3 border-b border-linea last:border-0">
+                      <div className="font-semibold text-sm">{n.titulo}</div>
+                      <div className="text-[13px] text-suave mt-0.5">{n.mensaje}</div>
+                      <div className="text-xs text-tenue mt-1">{new Date(n.created_at).toLocaleString('es-CO')}</div>
                     </div>
                   ))
                 }
               </div>
             )}
           </div>
-          <div className="hidden sm:block text-right"><div className="font-medium text-sm">{user.nombre}</div><div className="text-xs text-blue-200 uppercase">{user.rol}</div></div>
-          <button className="btn-secondary text-xs" onClick={onLogout}>
-            <span className="block">Salir</span>
-            <span className="block text-blue-300 opacity-70" style={{fontSize:'8px'}}>Log out</span>
-          </button>
+          <div className="relative">
+            <button onClick={()=>{setShowU(!showU);setShowN(false);}} className="flex items-center gap-2 rounded-full pl-1 pr-1 sm:pr-3 py-1 hover:bg-fondo" aria-label="Mi cuenta">
+              <span className="grid place-items-center w-9 h-9 rounded-full bg-marca-claro text-marca text-sm font-bold">{iniciales(user.nombre)}</span>
+              <span className="hidden sm:block text-left leading-tight"><span className="block text-sm font-semibold">{user.nombre.split(' ')[0]}</span><span className="block text-[11px] text-suave">{ROL_TEXTO[user.rol]||user.rol}</span></span>
+            </button>
+            {showU&&(
+              <div className="absolute right-0 top-12 w-60 card shadow-xl z-50 p-2">
+                <div className="px-3 py-2"><div className="font-semibold text-sm">{user.nombre}</div><div className="text-xs text-suave">{user.correo} · {ROL_TEXTO[user.rol]||user.rol}</div></div>
+                <button onClick={onLogout} className="w-full text-left px-3 py-2.5 rounded-lg text-sm font-semibold text-alerta hover:bg-alerta-claro">Cerrar sesión</button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
-      <nav className="max-w-7xl mx-auto px-2 overflow-x-auto">
-        <div className="flex gap-0.5">{tabs.filter(t=>t.show).map(t=>(
-          <button key={t.key} onClick={()=>setView(t.key)}
-            className={`px-3 py-1.5 text-xs font-medium border-b-2 whitespace-nowrap transition-colors flex flex-col items-center ${currentView===t.key?'border-white text-white':'border-transparent text-blue-200 hover:text-white'}`}>
-            <span>{t.label}</span>
-            <span className="text-blue-300 opacity-70" style={{fontSize:'9px'}}>{t.labelEn}</span>
+      {/* En computador: pestañas. En celular se usa el menú inferior. */}
+      <nav className="hidden md:block max-w-7xl mx-auto px-2 overflow-x-auto" aria-label="Módulos">
+        <div className="flex gap-1">{tabs.map(t=>(
+          <button key={t.key} onClick={()=>setView(t.key)} aria-current={currentView===t.key?'page':undefined}
+            className={`flex items-center gap-1.5 px-3 py-2.5 text-[13px] font-semibold border-b-2 whitespace-nowrap transition-colors ${currentView===t.key?'border-marca text-marca':'border-transparent text-suave hover:text-tinta'}`}>
+            <Icono nombre={t.icono} className="w-[17px] h-[17px]"/>{t.label}
           </button>
         ))}</div>
       </nav>
@@ -819,10 +868,57 @@ function Header({user,onLogout,setView,currentView,notifs,onReadNotifs}:{
   );
 }
 
+// ── MENÚ INFERIOR (celular) ───────────────────────────────────────
+function MenuInferior({user,currentView,setView}:{user:Profile;currentView:AppView;setView:(v:AppView)=>void}){
+  const[mas,setMas]=useState(false);
+  const tabs=tabsPara(user).filter(t=>t.show);
+  const fijos=tabs.filter(t=>t.grupo==='dia').slice(0,4);
+  const resto=tabs.filter(t=>!fijos.includes(t));
+  const enResto=resto.some(t=>t.key===currentView);
+  const ir=(v:AppView)=>{setMas(false);setView(v);window.scrollTo({top:0});};
+  return(
+    <>
+      {mas&&(
+        <div className="md:hidden fixed inset-0 z-40 bg-tinta/40 no-print" onClick={()=>setMas(false)}>
+          <div className="absolute bottom-0 inset-x-0 bg-white rounded-t-3xl p-4 pb-24 max-h-[80vh] overflow-y-auto" onClick={e=>e.stopPropagation()}>
+            <div className="w-10 h-1 rounded-full bg-linea mx-auto mb-4"/>
+            {(['seguimiento','admin'] as const).map(g=>{
+              const items=resto.filter(t=>t.grupo===g); if(!items.length) return null;
+              return <div key={g} className="mb-4">
+                <div className="text-xs font-bold uppercase tracking-wide text-suave mb-2 px-1">{g==='seguimiento'?'Seguimiento':'Administración'}</div>
+                <div className="grid grid-cols-3 gap-2">{items.map(t=>(
+                  <button key={t.key} onClick={()=>ir(t.key)} className={`card p-3 flex flex-col items-center gap-1.5 text-xs font-semibold text-center ${currentView===t.key?'!border-marca text-marca':''}`}>
+                    <Icono nombre={t.icono}/>{t.label}
+                  </button>
+                ))}</div>
+              </div>;
+            })}
+          </div>
+        </div>
+      )}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-50 bg-white/95 backdrop-blur border-t border-linea no-print" style={{paddingBottom:'env(safe-area-inset-bottom)'}} aria-label="Menú principal">
+        <div className="grid" style={{gridTemplateColumns:`repeat(${fijos.length+(resto.length?1:0)},minmax(0,1fr))`}}>
+          {fijos.map(t=>(
+            <button key={t.key} onClick={()=>ir(t.key)} aria-current={currentView===t.key?'page':undefined}
+              className={`flex flex-col items-center gap-1 pt-2.5 pb-2 text-[11px] ${currentView===t.key?'text-marca font-bold':'text-tenue'}`}>
+              <Icono nombre={t.icono}/>{t.label}
+            </button>
+          ))}
+          {resto.length>0&&(
+            <button onClick={()=>setMas(!mas)} className={`flex flex-col items-center gap-1 pt-2.5 pb-2 text-[11px] ${mas||enResto?'text-marca font-bold':'text-tenue'}`}>
+              <Icono nombre="mas"/>Más
+            </button>
+          )}
+        </div>
+      </nav>
+    </>
+  );
+}
+
 function Toast({toast}:{toast:{k:string;m:string}|null}){
   if(!toast) return null;
-  const c=toast.k==='ok'?'bg-emerald-600':toast.k==='err'?'bg-rose-600':'bg-slate-700';
-  return <div className={`fixed bottom-4 left-4 right-4 sm:left-auto sm:right-4 sm:max-w-sm ${c} text-white px-4 py-3 rounded-lg shadow-lg z-50 text-sm no-print`}>{toast.m}</div>;
+  const c=toast.k==='ok'?'bg-verde':toast.k==='err'?'bg-alerta':'bg-tinta';
+  return <div role="status" className={`fixed bottom-24 md:bottom-4 left-4 right-4 sm:left-auto sm:right-4 sm:max-w-sm ${c} text-white px-4 py-3 rounded-xl shadow-lg z-[60] text-sm font-medium no-print`}>{toast.m}</div>;
 }
 
 // ── LOGIN ─────────────────────────────────────────────────────────
@@ -849,17 +945,18 @@ function LoginScreen({onLogin,showToast,toast}:{
     finally{ setLoading(false); }
   }
   return(
-    <div className="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-[#003b7a] to-[#002752]">
-      <div className="card p-6 sm:p-8 w-full max-w-md">
+    <div className="min-h-screen flex flex-col items-center justify-center p-4 bg-fondo">
+      <div className="h-1.5 w-full max-w-md rounded-t-2xl flex overflow-hidden"><span className="flex-1 bg-marca"/><span className="flex-1 bg-verde"/><span className="w-12 bg-sol"/></div>
+      <div className="card !rounded-t-none p-6 sm:p-8 w-full max-w-md">
         <div className="flex flex-col items-center mb-6">
-          <img src="/icons/icon-192.png" alt="PDS" className="h-20 w-auto mb-3"/>
-          <h1 className="text-2xl font-bold text-[#003b7a]">Powerchina · PDS 360</h1>
-          <p className="text-sm text-slate-500">Plan · Develop · Succeed</p>
+          <img src="/icons/icon-192.png" alt="PDS" className="h-16 w-auto mb-3"/>
+          <h1 className="text-2xl font-bold tracking-tight text-marca">PDS 360</h1>
+          <p className="text-sm text-suave">Powerchina · Plan · Develop · Succeed</p>
         </div>
         <form onSubmit={submit} className="space-y-4">
           <div><label className="label">Correo</label><input className="input" type="email" autoComplete="username" value={correo} onChange={e=>setCorreo(e.target.value)}/></div>
           <div><label className="label">Clave</label><input className="input" type="password" autoComplete="current-password" value={clave} onChange={e=>setClave(e.target.value)}/></div>
-          <button className="btn-primary w-full py-3" disabled={loading}>{loading?'Ingresando…':'Ingresar'}</button>
+          <button className="btn-primary w-full !min-h-[50px] !text-base" disabled={loading}>{loading?'Ingresando…':'Ingresar'}</button>
         </form>
       </div>
       <Toast toast={toast}/>
@@ -868,49 +965,191 @@ function LoginScreen({onLogin,showToast,toast}:{
 }
 
 // ── HOME ──────────────────────────────────────────────────────────
-function HomeScreen({user,setView,notifs}:{user:Profile;setView:(v:AppView)=>void;notifs:Notif[]}){
-  const canEdit=['admin','lider','tecnico'].includes(user.rol);
-  const canApprove=['admin','lider'].includes(user.rol);
-  const noEsCliente=user.rol!=='cliente'; // el resto de roles no cambia, solo se restringe cliente
+function saludo(){ const h=new Date().getHours(); return h<12?'Buenos días':h<19?'Buenas tardes':'Buenas noches'; }
+function fechaLarga(){ const s=new Date().toLocaleDateString('es-CO',{weekday:'long',day:'numeric',month:'long'}); return s.charAt(0).toUpperCase()+s.slice(1); }
+
+interface EstadoEspHoy{ actividades:number; reporte:boolean }
+
+function HomeScreen({user,setView,notifs,catalogs,onEntrarEsp}:{
+  user:Profile; setView:(v:AppView)=>void; notifs:Notif[]; catalogs:Catalogs|null; onEntrarEsp:(espId:string)=>void;
+}){
+  const esCampo=['admin','lider','tecnico'].includes(user.rol);
+  const esps=useMemo(()=>catalogs?uniqueEsp(catalogs.especialidades_actividades.filter(e=>e.activo!==false)):[],[catalogs]);
+  const[estado,setEstado]=useState<Record<string,EstadoEspHoy>>({});
+  const tabs=tabsPara(user).filter(t=>t.show&&t.key!=='home');
+
+  // Qué pasó hoy en cada especialidad: actividades planeadas y si ya hay reporte.
+  useEffect(()=>{
+    if(!catalogs||!esps.length) return;
+    let vivo=true;
+    (async()=>{
+      try{
+        const nombreDe:Record<string,string>={};
+        catalogs.especialidades_actividades.forEach(e=>{nombreDe[e.id]=normKey(e.especialidad_es||'');});
+        const hoy=today();
+        const[ap,rp]=await Promise.all([
+          supabase.from('actividades_programadas').select('especialidad_id').eq('fecha',hoy).lte('created_at',noCacheTs()),
+          supabase.from('reportes_avance').select('especialidad_id').eq('fecha',hoy).lte('created_at',noCacheTs()),
+        ]);
+        const out:Record<string,EstadoEspHoy>={};
+        esps.forEach(e=>{out[normKey(e.especialidad_es||'')]={actividades:0,reporte:false};});
+        (ap.data||[]).forEach((r:Record<string,unknown>)=>{const k=nombreDe[r.especialidad_id as string];if(k&&out[k])out[k].actividades++;});
+        (rp.data||[]).forEach((r:Record<string,unknown>)=>{const k=nombreDe[r.especialidad_id as string];if(k&&out[k])out[k].reporte=true;});
+        if(vivo) setEstado(out);
+      }catch{/* el inicio funciona aunque falle este resumen */}
+    })();
+    return()=>{vivo=false;};
+  },[catalogs,esps]);
+
+  const miEsp=esps.find(e=>e.id===user.especialidad_id)||(user.especialidad_id&&catalogs?catalogs.especialidades_actividades.find(e=>e.id===user.especialidad_id):undefined);
+  const miEstado=miEsp?estado[normKey(miEsp.especialidad_es||'')]:undefined;
+
   return(
-    <div className="space-y-6">
-      <div className="text-center py-4">
-        <h2 className="text-2xl font-bold text-[#003b7a]">Bienvenido, {user.nombre.split(' ')[0]}</h2>
-        <p className="text-slate-500 text-sm mt-1">{today()} · <span className="font-semibold uppercase">{user.rol}</span></p>
-      </div>
+    <div className="space-y-6 max-w-3xl mx-auto">
+      <section className="flex items-center gap-4 pt-1">
+        <span className="grid place-items-center w-14 h-14 rounded-2xl bg-marca text-white text-lg font-bold shrink-0">{iniciales(user.nombre)}</span>
+        <div className="min-w-0">
+          <p className="text-[13px] text-suave">{fechaLarga()}</p>
+          <h1 className="text-[22px] sm:text-2xl font-bold tracking-tight leading-tight">{saludo()}, {user.nombre.split(' ')[0]}</h1>
+          <p className="text-sm text-suave">{ROL_TEXTO[user.rol]||user.rol}{miEsp?` · ${miEsp.especialidad_es}`:''}</p>
+        </div>
+      </section>
+
+      {esCampo&&miEsp&&miEstado&&!miEstado.reporte&&(
+        <button onClick={()=>{onEntrarEsp(miEsp.id);setView('especialidad');}}
+          className="btn-sol w-full !min-h-[52px] !text-base !rounded-2xl">
+          {miEstado.actividades?`Continuar con mi día en ${miEsp.especialidad_es}`:`Planear el día de ${miEsp.especialidad_es}`}
+          <Icono nombre="adelante" className="w-5 h-5"/>
+        </button>
+      )}
+
       {notifs.length>0&&(
-        <div className="card p-3 border-l-4 border-amber-400 bg-amber-50">
-          <div className="font-semibold text-amber-800 text-sm mb-1">🔔 {notifs.length} notificaciones</div>
-          {notifs.slice(0,3).map(n=><div key={n.id} className="text-xs text-amber-700">• {n.titulo}: {n.mensaje}</div>)}
-        </div>
+        <div className="space-y-2">{notifs.slice(0,3).map(n=>(
+          <div key={n.id} className="flex items-center gap-3 rounded-2xl bg-sol-claro border border-[#f2d675] px-3 py-2.5 text-sm">
+            <span className="grid place-items-center w-8 h-8 rounded-lg bg-sol text-sol-osc shrink-0"><Icono nombre="alerta" className="w-[18px] h-[18px]"/></span>
+            <span className="min-w-0"><b className="font-semibold">{n.titulo}</b> · {n.mensaje}</span>
+          </div>
+        ))}</div>
       )}
-      {canEdit&&(
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-2xl mx-auto">
-          <button onClick={()=>setView('planear')} className="card p-6 text-left hover:shadow-md transition-shadow border-2 border-transparent hover:border-[#003b7a]">
-            <div className="text-3xl mb-3">📋</div><div className="font-bold text-[#003b7a] text-lg">Planear actividades</div>
-            <p className="text-sm text-slate-500 mt-1">Programa actividades con personal y maquinaria.</p>
-          </button>
-          <button onClick={()=>setView('reporte')} className="card p-6 text-left hover:shadow-md transition-shadow border-2 border-transparent hover:border-emerald-600">
-            <div className="text-3xl mb-3">📊</div><div className="font-bold text-emerald-700 text-lg">Reporte de avance</div>
-            <p className="text-sm text-slate-500 mt-1">Registra el avance real del día.</p>
-          </button>
-        </div>
+
+      {esps.length>0&&user.rol!=='visualizador'&&(
+        <section>
+          <h2 className="text-xs font-bold uppercase tracking-wide text-suave mb-2.5">Especialidades</h2>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+            {esps.map(e=>{
+              const st=estado[normKey(e.especialidad_es||'')];
+              const texto=!st?'':st.reporte?'Reporte enviado':st.actividades?`${st.actividades} actividad${st.actividades>1?'es':''} hoy`:'Sin planeación hoy';
+              const ok=!!st?.reporte;
+              return(
+                <button key={e.id} onClick={()=>{onEntrarEsp(e.id);setView('especialidad');}}
+                  className="card p-3.5 flex flex-col gap-2.5 text-left hover:shadow-md hover:border-[#c9d3e3] transition">
+                  <IconoEsp nombre={e.especialidad_es}/>
+                  <span>
+                    <span className="block font-bold text-[15px] leading-tight">{e.especialidad_es}</span>
+                    {texto&&<span className="flex items-center gap-1.5 text-xs text-suave mt-1 whitespace-nowrap"><span className={`w-1.5 h-1.5 rounded-full ${ok?'bg-verde':st?.actividades?'bg-[#e0a800]':'bg-tenue'}`}/>{texto}</span>}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
       )}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 max-w-2xl mx-auto">
-        {canApprove&&<QBtn icon="✅" label="Aprobar" onClick={()=>setView('aprobacion')}/>}
-        {noEsCliente&&<QBtn icon="📈" label="Dashboard" onClick={()=>setView('dashboard')}/>}
-        {noEsCliente&&<QBtn icon="📁" label="Informes" onClick={()=>setView('informes')}/>}
-        {noEsCliente&&<QBtn icon="📝" label="Solicitudes" onClick={()=>setView('solicitudes')}/>}
-        {user.rol==='admin'&&<QBtn icon="⚙️" label="Catálogos" onClick={()=>setView('catalogos')}/>}
-        {user.rol==='admin'&&<QBtn icon="🔧" label="Maquinaria" onClick={()=>setView('maquinaria')}/>}
-        {user.rol==='admin'&&<QBtn icon="📐" label="Config. Act." onClick={()=>setView('config_act')}/>}
-        {user.rol==='admin'&&<QBtn icon="👤" label="Usuarios" onClick={()=>setView('usuarios')}/>}
-      </div>
+
+      {tabs.filter(t=>t.grupo!=='dia').length>0&&(
+        <section>
+          <h2 className="text-xs font-bold uppercase tracking-wide text-suave mb-2.5">Seguimiento y administración</h2>
+          <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
+            {tabs.filter(t=>t.grupo!=='dia').map(t=>(
+              <button key={t.key} onClick={()=>setView(t.key)} className={`card p-3 flex flex-col items-center gap-1.5 text-center text-xs font-semibold hover:shadow-md transition ${t.grupo==='admin'?'text-suave':'text-tinta'}`}>
+                <span className={`grid place-items-center w-10 h-10 rounded-xl ${t.key==='dashboard'?'bg-bosque text-sol':'bg-marca-claro text-marca'}`}><Icono nombre={t.icono}/></span>{t.label}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 }
-function QBtn({icon,label,onClick}:{icon:string;label:string;onClick:()=>void}){
-  return <button onClick={onClick} className="card p-3 text-center hover:shadow-md transition-shadow"><div className="text-2xl">{icon}</div><div className="text-xs font-medium text-slate-700 mt-1">{label}</div></button>;
+
+// ── INICIO DE UNA ESPECIALIDAD ────────────────────────────────────
+// Entrar a Forestal, Fauna, Epífitas… y tener ahí sus tareas del día.
+// Es una sola pantalla para todas: la especialidad elegida viaja a Planear, Asistencia y Reporte.
+function EspecialidadHub({user,catalogs,espId,setView}:{user:Profile;catalogs:Catalogs|null;espId:string;setView:(v:AppView)=>void}){
+  const esp=catalogs?.especialidades_actividades.find(e=>e.id===espId);
+  const[st,setSt]=useState<{actividades:number;personas:number;reporte:boolean;asistencia:boolean}|null>(null);
+  useEffect(()=>{
+    if(!esp||!catalogs) return;
+    let vivo=true;
+    (async()=>{
+      const k=normKey(esp.especialidad_es||'');
+      const ids=catalogs.especialidades_actividades.filter(e=>normKey(e.especialidad_es||'')===k).map(e=>e.id);
+      const hoy=today();
+      const[ap,rp]=await Promise.all([
+        supabase.from('actividades_programadas').select('id').eq('fecha',hoy).in('especialidad_id',ids).lte('created_at',noCacheTs()),
+        supabase.from('reportes_avance').select('id').eq('fecha',hoy).in('especialidad_id',ids).lte('created_at',noCacheTs()),
+      ]);
+      const actIds=(ap.data||[]).map((r:Record<string,unknown>)=>r.id as string);
+      let personas=0, asistencia=false;
+      if(actIds.length){
+        const[pa,as]=await Promise.all([
+          supabase.from('personal_asignado').select('documento_personal').in('actividad_programada_id',actIds).lte('created_at',noCacheTs()),
+          supabase.from('asistencia_real').select('id',{count:'exact',head:true}).eq('fecha',hoy).in('actividad_id',actIds).lte('created_at',noCacheTs()),
+        ]);
+        personas=new Set((pa.data||[]).map((r:Record<string,unknown>)=>r.documento_personal as string)).size;
+        asistencia=(as.count||0)>0;
+      }
+      if(vivo) setSt({actividades:actIds.length,personas,reporte:(rp.data||[]).length>0,asistencia});
+    })().catch(()=>{if(vivo)setSt({actividades:0,personas:0,reporte:false,asistencia:false});});
+    return()=>{vivo=false;};
+  },[esp,catalogs]);
+
+  if(!esp) return <div className="card p-6 text-center text-suave">Elige una especialidad desde el inicio.</div>;
+  const e=estiloEsp(esp.especialidad_es);
+  const puedeAprobar=['admin','lider'].includes(user.rol);
+  const tareas:{key:AppView;titulo:string;ayuda:string;icono:string;hecha:boolean}[]=[
+    {key:'planear',titulo:'Planeación',ayuda:'Qué se hace, dónde y con quién',icono:'planeacion',hecha:!!st&&st.actividades>0},
+    {key:'asistencia',titulo:'Asistencia',ayuda:'Quién llegó realmente',icono:'asistencia',hecha:!!st&&st.asistencia},
+    {key:'reporte',titulo:'Reporte del día',ayuda:'Avance, condiciones y novedades',icono:'reporte',hecha:!!st&&st.reporte},
+  ];
+  const siguiente=tareas.find(t=>!t.hecha);
+  const hechas=tareas.filter(t=>t.hecha).length;
+  return(
+    <div className="space-y-5 max-w-3xl mx-auto">
+      <button onClick={()=>setView('home')} className="inline-flex items-center gap-1 text-[13px] font-medium text-suave hover:text-marca"><Icono nombre="atras" className="w-4 h-4"/>Especialidades</button>
+      <section className="flex items-center gap-3">
+        <IconoEsp nombre={esp.especialidad_es} size={52}/>
+        <div><p className="text-[13px] text-suave">{fechaLarga()}</p><h1 className="text-2xl font-bold tracking-tight leading-tight" style={{color:e.color}}>{esp.especialidad_es}</h1></div>
+      </section>
+      <section className="card p-4">
+        <div className="flex items-center gap-4">
+          <div className="relative w-14 h-14 shrink-0" role="img" aria-label={`${hechas} de 3 tareas`}>
+            <svg viewBox="0 0 56 56" className="w-14 h-14 -rotate-90"><circle cx="28" cy="28" r="23" fill="none" stroke="#edf0f5" strokeWidth="7"/><circle cx="28" cy="28" r="23" fill="none" stroke={hechas===3?'#1d7a46':'#003b7a'} strokeWidth="7" strokeLinecap="round" strokeDasharray={`${(hechas/3)*144.5} 144.5`}/></svg>
+            <span className="absolute inset-0 grid place-items-center text-sm font-extrabold">{hechas}/3</span>
+          </div>
+          <div className="min-w-0">
+            <p className="font-bold">{!st?'Cargando…':hechas===3?'Día completo':`${3-hechas} tarea${3-hechas>1?'s':''} por hacer`}</p>
+            {st&&<p className="text-[13px] text-suave">{st.actividades} actividades · {st.personas} personas planeadas hoy</p>}
+          </div>
+        </div>
+        <ol className="mt-4 divide-y divide-linea border-t border-linea">
+          {tareas.map(t=>(
+            <li key={t.key}>
+              <button onClick={()=>setView(t.key)} className="w-full flex items-center gap-3 py-3.5 text-left group">
+                <span className={`grid place-items-center w-10 h-10 rounded-xl shrink-0 ${t.hecha?'bg-verde-claro text-verde':siguiente?.key===t.key?'bg-sol text-sol-osc':'bg-fondo text-suave'}`}><Icono nombre={t.hecha?'check':t.icono}/></span>
+                <span className="flex-1 min-w-0"><span className="block font-semibold group-hover:text-marca">{t.titulo}</span><span className="block text-[13px] text-suave">{t.ayuda}</span></span>
+                {st&&<span className={t.hecha?'badge-aprobado':'badge-pendiente'}>{t.hecha?'Hecha':'Pendiente'}</span>}
+              </button>
+            </li>
+          ))}
+        </ol>
+        {st&&siguiente&&<button onClick={()=>setView(siguiente.key)} className="btn-sol w-full !min-h-[50px] !text-base mt-1">Continuar con {siguiente.titulo.toLowerCase()}<Icono nombre="adelante" className="w-5 h-5"/></button>}
+      </section>
+      <section className="grid grid-cols-2 gap-2.5">
+        <button onClick={()=>setView('dashboard')} className="card p-3.5 flex items-center gap-3 text-left hover:shadow-md"><span className="grid place-items-center w-10 h-10 rounded-xl bg-bosque text-sol"><Icono nombre="avance"/></span><span className="font-semibold text-sm">Avance y gráficas</span></button>
+        {puedeAprobar&&<button onClick={()=>setView('aprobacion')} className="card p-3.5 flex items-center gap-3 text-left hover:shadow-md"><span className="grid place-items-center w-10 h-10 rounded-xl bg-marca-claro text-marca"><Icono nombre="check"/></span><span className="font-semibold text-sm">Aprobar reportes</span></button>}
+      </section>
+    </div>
+  );
 }
 
 // ── SELECTOR MÚLTIPLE DESPLEGABLE (checklist) ──────────────────────
@@ -1050,13 +1289,13 @@ function MapThumbnail({value,heightPx=150,id}:{value:MapPoint[]; heightPx?:numbe
 }
 
 // ── PLANEACIÓN ────────────────────────────────────────────────────
-function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false}:{
+function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false,espInicial=''}:{
   user:Profile; catalogs:Catalogs|null; maquinaria:Maq[];
   showToast:(k:'ok'|'err'|'info',m:string)=>void;
-  readOnly?:boolean;
+  readOnly?:boolean; espInicial?:string;
 }){
   const[fecha,setFecha]=useState(today());
-  const[actividades,setActividades]=useState<ActForm[]>([emptyAct()]);
+  const[actividades,setActividades]=useState<ActForm[]>([emptyAct(espInicial)]);
   const[blocked,setBlocked]=useState<{documento_personal:string;usuario_nombre:string}[]>([]);
   const[estado,setEstado]=useState<'nuevo'|'borrador'|'enviado'>('nuevo');
   const[saving,setSaving]=useState(false);
@@ -1262,7 +1501,7 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false}:{
         return;
       }
     }
-    setEstado('nuevo'); setProgId(null); setActividades([emptyAct()]); setLoadedUpdatedAt(null);
+    setEstado('nuevo'); setProgId(null); setActividades([emptyAct(espInicial)]); setLoadedUpdatedAt(null);
   },[fecha,user.id,readOnly]);
 
   useEffect(()=>{loadFecha();},[loadFecha]);
@@ -1528,7 +1767,7 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false}:{
 
       {!readOnly&&(
         <div className="flex flex-wrap gap-2">
-          {!isRO&&<button className="btn-secondary" onClick={()=>setActividades(a=>[...a,emptyAct()])}>+ Actividad</button>}
+          {!isRO&&<button className="btn-secondary" onClick={()=>setActividades(a=>[...a,emptyAct(espInicial)])}>+ Actividad</button>}
           {!isRO&&<><button className="btn-primary" disabled={saving} onClick={()=>save('borrador')}>{saving?'Guardando…':'Guardar borrador'}</button><button className="btn-success" disabled={saving} onClick={()=>save('enviado')}>{saving?'Enviando…':'Enviar planeación'}</button></>}
           {isRO&&<button className="btn-secondary" disabled={saving} onClick={async()=>{if(!window.confirm('¿Reabrir como borrador?'))return;setSaving(true);await supabase.from('programaciones').update({estado:'borrador'}).eq('id',progId!);setEstado('borrador');setSaving(false);}}>Reabrir</button>}
         </div>
@@ -1877,14 +2116,14 @@ function PersonaAsistRow({persona,actsDelDia,catalogs,onChange,onReasignar}:{
   );
 }
 
-function AsistenciaModule({user,catalogs,showToast,setView}:{
-  user:Profile; catalogs:Catalogs|null; showToast:(k:'ok'|'err'|'info',m:string)=>void; setView:(v:AppView)=>void;
+function AsistenciaModule({user,catalogs,showToast,setView,espInicial=''}:{
+  user:Profile; catalogs:Catalogs|null; showToast:(k:'ok'|'err'|'info',m:string)=>void; setView:(v:AppView)=>void; espInicial?:string;
 }){
   const[fecha,setFecha]=useState(today());
   // Especialidad a reportar: por defecto la propia del usuario, pero cualquiera puede cambiarla
   // (ej. cubrir a alguien que no puede) y "" = Todas, para que admin pueda cargar/garantizar la
   // asistencia completa del día si hace falta.
-  const[espId,setEspId]=useState(user.especialidad_id||'');
+  const[espId,setEspId]=useState(espInicial||user.especialidad_id||'');
   const[grupos,setGrupos]=useState<AsistActividadGrupo[]>([]);
   const[actsDelDia,setActsDelDia]=useState<Record<string,unknown>[]>([]);
   const[loading,setLoading]=useState(false);
@@ -2171,13 +2410,13 @@ function AsistenciaModule({user,catalogs,showToast,setView}:{
 }
 
 // ── REPORTE DIARIO ────────────────────────────────────────────────
-function ReporteModule({user,catalogs,maquinaria,configActs,showToast,setView}:{
+function ReporteModule({user,catalogs,maquinaria,configActs,showToast,setView,espInicial=''}:{
   user:Profile; catalogs:Catalogs|null; maquinaria:Maq[];
-  configActs:ConfigAct[]; showToast:(k:'ok'|'err'|'info',m:string)=>void; setView:(v:AppView)=>void;
+  configActs:ConfigAct[]; showToast:(k:'ok'|'err'|'info',m:string)=>void; setView:(v:AppView)=>void; espInicial?:string;
 }){
   const[step,setStep]=useState(1);
   const[fecha,setFecha]=useState(today());
-  const[espId,setEspId]=useState(user.especialidad_id||'');
+  const[espId,setEspId]=useState(espInicial||user.especialidad_id||'');
   const[jornadaHrs,setJornadaHrs]=useState(9);
   const[clima,setClima]=useState('despejado');
   const[susps,setSusps]=useState<SuspItem[]>([]);
