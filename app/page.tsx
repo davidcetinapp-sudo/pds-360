@@ -806,7 +806,7 @@ export default function App() {
         <RutaActual view={view} espActiva={espActiva} catalogs={catalogs} setView={cambiarVista}/>
         {view==='home'       &&<HomeScreen user={u} setView={cambiarVista} notifs={notifs} catalogs={catalogs} onEntrarEsp={setEspActiva}/>}
         {view==='especialidad'&&<EspecialidadHub user={u} catalogs={catalogs} espId={espActiva} setView={cambiarVista}/>}
-        {view==='planear'    &&canPlanear&&<PlaneacionModule key={espActiva} user={u} catalogs={catalogs} maquinaria={maquinaria} showToast={showToast} readOnly={u.rol==='cliente'} espInicial={espActiva===TODAS?'':espActiva}/>}
+        {view==='planear'    &&canPlanear&&<PlaneacionModule key={espActiva} user={u} catalogs={catalogs} maquinaria={maquinaria} showToast={showToast} readOnly={u.rol==='cliente'} espInicial={espActiva===TODAS?'':espActiva} consolidado={espActiva===TODAS}/>}
         {view==='asistencia' &&canAsistencia&&<AsistenciaModule key={espActiva} user={u} catalogs={catalogs} showToast={showToast} setView={cambiarVista} espInicial={espActiva}/>}
         {view==='reporte'    &&canReporte&&<ReporteModule key={espActiva} user={u} catalogs={catalogs} maquinaria={maquinaria} configActs={configActs} showToast={showToast} setView={cambiarVista} espInicial={espActiva}/>}
         {view==='configuracion'&&<ConfiguracionHub user={u} setView={cambiarVista}/>}
@@ -1444,10 +1444,10 @@ function MapThumbnail({value,heightPx=150,id}:{value:MapPoint[]; heightPx?:numbe
 }
 
 // ── PLANEACIÓN ────────────────────────────────────────────────────
-function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false,espInicial=''}:{
+function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false,espInicial='',consolidado=false}:{
   user:Profile; catalogs:Catalogs|null; maquinaria:Maq[];
   showToast:(k:'ok'|'err'|'info',m:string)=>void;
-  readOnly?:boolean; espInicial?:string;
+  readOnly?:boolean; espInicial?:string; consolidado?:boolean;
 }){
   const[fecha,setFecha]=useState(today());
   const[actividades,setActividades]=useState<ActForm[]>([emptyAct(espInicial)]);
@@ -1874,13 +1874,14 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false,esp
       )}
       {!readOnly&&(
         <div className="card p-4 flex flex-col sm:flex-row gap-3 items-end justify-between flex-wrap">
-          <div className="flex-1 min-w-[160px]"><label className="label">Fecha</label><input type="date" className="input" value={fecha} onChange={e=>setFecha(e.target.value)}/></div>
+          <div className="flex-1 min-w-[160px]"><label className="label">Fecha</label><input type="date" className="input" value={fecha} onChange={e=>{const v=e.target.value;setFecha(v);if(consolidado){setRangeIni(v);setRangeFin(v);}}}/></div>
           <div className="flex items-center gap-3 flex-wrap">
-            {estado==='nuevo'&&<span className="badge bg-slate-200 text-slate-700">Nuevo</span>}
-            {estado==='borrador'&&<span className="badge-borrador">Borrador</span>}
-            {estado==='enviado'&&<span className="badge-enviado">Enviado</span>}
+            {!consolidado&&estado==='nuevo'&&<span className="badge bg-slate-200 text-slate-700">Nuevo</span>}
+            {!consolidado&&estado==='borrador'&&<span className="badge-borrador">Borrador</span>}
+            {!consolidado&&estado==='enviado'&&<span className="badge-enviado">Enviado</span>}
             <button className="btn-secondary text-xs" disabled={diarioLoading} onClick={exportarExcel}>{diarioLoading?'Cargando…':'📥 Excel día'}</button>
-            <button className="btn-secondary text-xs" onClick={imprimirPlan}>🖨️ PDF día</button>
+            {/* En Dirección el PDF del día incluye las planeaciones de todas las personas. */}
+            <button className="btn-secondary text-xs" onClick={consolidado?exportRangePDF:imprimirPlan}>🖨️ PDF día</button>
             <button className="btn-secondary text-xs" onClick={()=>setShowRange(v=>!v)}>📅 Exportar por rango</button>
           </div>
         </div>
@@ -1912,10 +1913,10 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false,esp
         </div>
       )}
 
-      <PlaneacionesDelDia fecha={fecha} espId={espInicial} user={user} catalogs={catalogs}/>
+      <PlaneacionesDelDia fecha={fecha} espId={espInicial} user={user} catalogs={catalogs} todos={consolidado||readOnly}/>
 
-      {!readOnly&&<h3 className="text-xs font-bold uppercase tracking-wide text-suave pt-1">Mi planeación</h3>}
-      {!readOnly&&actividades.map((a,idx)=>(
+      {!readOnly&&!consolidado&&<h3 className="text-xs font-bold uppercase tracking-wide text-suave pt-1">Mi planeación</h3>}
+      {!readOnly&&!consolidado&&actividades.map((a,idx)=>(
         <ActCard key={a.uid} index={idx} act={a} catalogs={catalogs} maquinaria={maquinaria}
           blockedMap={blockedMap} readOnly={isRO} documentosLiderYPersonal={documentosLiderYPersonal}
           otherUsedPersonalIds={actividades.filter(x=>x.uid!==a.uid).flatMap(x=>x.personal.map(p=>p.personal_id))}
@@ -1923,7 +1924,7 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false,esp
           onRemove={()=>setActividades(arr=>arr.length<=1?arr:arr.filter(x=>x.uid!==a.uid))}/>
       ))}
 
-      {!readOnly&&(
+      {!readOnly&&!consolidado&&(
         <div className="flex flex-wrap gap-2">
           {!isRO&&<button className="btn-secondary" onClick={()=>setActividades(a=>[...a,emptyAct(espInicial)])}>+ Actividad</button>}
           {!isRO&&<><button className="btn-primary" disabled={saving} onClick={()=>save('borrador')}>{saving?'Guardando…':'Guardar borrador'}</button><button className="btn-success" disabled={saving} onClick={()=>save('enviado')}>{saving?'Enviando…':'Enviar planeación'}</button></>}
@@ -1938,8 +1939,8 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false,esp
 // ── PLANEACIONES DE OTRAS PERSONAS EN LA FECHA ────────────────────
 // La pantalla de Planear edita la planeación propia; aquí se ven, en solo lectura, las que hicieron
 // otras personas ese día en la especialidad elegida (o en todas, desde Dirección).
-function PlaneacionesDelDia({fecha,espId,user,catalogs}:{fecha:string;espId:string;user:Profile;catalogs:Catalogs|null}){
-  interface ActOtra{ id:string; actividad:string; area:string; lider:string; personas:{nombre:string;cargo:string}[] }
+function PlaneacionesDelDia({fecha,espId,user,catalogs,todos=false}:{fecha:string;espId:string;user:Profile;catalogs:Catalogs|null;todos?:boolean}){
+  interface ActOtra{ id:string; actividad:string; area:string; lider:string; personas:{nombre:string;cargo:string;doc:string}[] }
   interface PlanOtro{ id:string; autor:string; estado:string; especialidad:string; actividades:ActOtra[] }
   const[planes,setPlanes]=useState<PlanOtro[]|null>(null);
   const[abierto,setAbierto]=useState<string|null>(null);
@@ -1953,7 +1954,8 @@ function PlaneacionesDelDia({fecha,espId,user,catalogs}:{fecha:string;espId:stri
         const k=normKey(filas.find(e=>e.id===espId)?.especialidad_es||'');
         ids=filas.filter(e=>normKey(e.especialidad_es||'')===k).map(e=>e.id);
       }
-      let q=supabase.from('actividades_programadas').select('*').eq('fecha',fecha).neq('usuario_id',user.id).lte('created_at',noCacheTs());
+      let q=supabase.from('actividades_programadas').select('*').eq('fecha',fecha).lte('created_at',noCacheTs());
+      if(!todos) q=q.neq('usuario_id',user.id);
       if(ids?.length) q=q.in('especialidad_id',ids);
       const{data:acts}=await q;
       const actsArr=(acts||[]) as Record<string,unknown>[];
@@ -1964,7 +1966,7 @@ function PlaneacionesDelDia({fecha,espId,user,catalogs}:{fecha:string;espId:stri
         supabase.from('programaciones').select('id,usuario_nombre,estado').in('id',progIds),
         supabase.from('personal_asignado').select('actividad_programada_id,documento_personal').in('actividad_programada_id',actIds).lte('created_at',noCacheTs()),
       ]);
-      const persona=(doc:string)=>{ const p=catalogs.personal.find(x=>x.documento===doc)||catalogs.lideres.find(x=>x.documento===doc); return {nombre:p?.nombre||doc,cargo:p?.cargo_es||''}; };
+      const persona=(doc:string)=>{ const p=catalogs.personal.find(x=>x.documento===doc)||catalogs.lideres.find(x=>x.documento===doc); return {nombre:p?.nombre||doc,cargo:p?.cargo_es||'',doc}; };
       const out:PlanOtro[]=((progs||[]) as Record<string,unknown>[]).map(pr=>{
         const mias=actsArr.filter(a=>a.programacion_id===pr.id);
         return {
@@ -1985,16 +1987,24 @@ function PlaneacionesDelDia({fecha,espId,user,catalogs}:{fecha:string;espId:stri
       if(vivo) setPlanes(out);
     })().catch(()=>{ if(vivo) setPlanes([]); });
     return()=>{vivo=false;};
-  },[fecha,espId,user.id,catalogs]);
+  },[fecha,espId,user.id,catalogs,todos]);
 
   if(planes===null) return null;
   const nAct=planes.reduce((s,p)=>s+p.actividades.length,0);
-  const nPers=new Set(planes.flatMap(p=>p.actividades.flatMap(a=>a.personas.map(x=>x.nombre)))).size;
+  const nPers=new Set(planes.flatMap(p=>p.actividades.flatMap(a=>a.personas.map(x=>x.doc)))).size;
+  const nEsp=new Set(planes.map(p=>p.especialidad)).size;
   return(
     <section>
-      <h3 className="text-xs font-bold uppercase tracking-wide text-suave mb-2">Planeado por otras personas · {fecha}</h3>
+      <h3 className="text-xs font-bold uppercase tracking-wide text-suave mb-2">{todos?'Planeación de todo el proyecto':'Planeado por otras personas'} · {fecha}</h3>
+      {todos&&planes.length>0&&(
+        <div className="grid grid-cols-3 gap-2 mb-3">
+          {[{v:nEsp,t:'Especialidades'},{v:nAct,t:'Actividades'},{v:nPers,t:'Personas (sin repetir)'}].map(k=>(
+            <div key={k.t} className="card p-3 text-center"><b className="block text-2xl font-bold text-marca tabular-nums">{k.v}</b><span className="text-xs text-suave">{k.t}</span></div>
+          ))}
+        </div>
+      )}
       {!planes.length?(
-        <div className="card p-4 text-sm text-suave">Nadie más ha planeado {espId&&espId!==TODAS?'esta especialidad':''} para esta fecha.</div>
+        <div className="card p-4 text-sm text-suave">{todos?'Nadie ha planeado para esta fecha.':`Nadie más ha planeado ${espId&&espId!==TODAS?'esta especialidad ':''}para esta fecha.`}</div>
       ):(
         <div className="card overflow-hidden">
           <div className="px-4 py-2.5 text-[13px] text-suave border-b border-linea">{planes.length} planeación(es) · {nAct} actividad(es) · {nPers} persona(s)</div>
