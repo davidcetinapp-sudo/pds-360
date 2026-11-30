@@ -436,8 +436,8 @@ function buildReporteAsistDia(
     const cat=motivoCategoria(a.motivo_ausencia as string);
     motivos[cat]=(motivos[cat]||0)+1;
   });
-  const motivosTxt=Object.entries(motivos).map(([m,n])=>`${m}: ${n}`).join(' · ');
-  const ausentes:AsistMatrizFila={especialidadDisplay:'',liderDisplay:'',actividad_es:'NO ASISTIÓ / 缺勤',ubicacion:motivosTxt,supervisorDisplay:'',counts:ausCounts,total:yaAusente.size};
+  // En el reporte solo va CUÁNTOS no asistieron (justificado o no); el motivo queda en la pantalla de Asistencia.
+  const ausentes:AsistMatrizFila={especialidadDisplay:'',liderDisplay:'',actividad_es:'NO ASISTIÓ / 缺勤',ubicacion:'',supervisorDisplay:'',counts:ausCounts,total:yaAusente.size};
 
   const totalesPorCargo:Record<string,number>={};
   cargos.keys.forEach(k=>{ const s=new Set<string>(); filas.forEach(f=>(f.counts[k]||[]).forEach(d=>s.add(d))); totalesPorCargo[k]=s.size; });
@@ -561,7 +561,7 @@ function buildAsistenciaDiariaSheet(
     bordeRango(ws,r.number,1,r.number,N);
     bordeExterior(ws,r.number,1,r.number,N,'medium');
   };
-  filaFinal('NO ASISTIÓ / 缺勤',cargos.keys.map(k=>rep.ausentes.counts[k]?.length||''),rep.noAsistieron,'FFFDECEF',rep.ausentes.ubicacion);
+  filaFinal('NO ASISTIÓ / 缺勤',cargos.keys.map(k=>rep.ausentes.counts[k]?.length||''),rep.noAsistieron,'FFFDECEF');
   filaFinal('TOTAL ASISTIERON / 出勤总计 (cada persona una vez)',cargos.keys.map(k=>rep.totalesPorCargo[k]||''),rep.asistieron,'FFE7F5EC');
   filaFinal('TOTAL REPORTADO / 报告总计',cargos.keys.map(k=>((rep.totalesPorCargo[k]||0)+(rep.ausentes.counts[k]?.length||0))||''),rep.asistieron+rep.noAsistieron,'FFE8F0FB');
 
@@ -2195,10 +2195,9 @@ function imprimirAsistenciaDia(win:Window, rep:ReporteAsistDia, fecha:string, re
         <div class=kpi><b class=r>${rep.noAsistieron}</b><span>No asistieron</span></div>
         <div class=kpi><b class=n>${rep.sinRegistrar}</b><span>Sin registrar (de ${rep.personalCatalogo} en el proyecto)</span></div>
       </div>
-      ${Object.keys(rep.motivos).length?`<p class=motivos>Ausencias: ${esc(Object.entries(rep.motivos).map(([k,v])=>`${k} ${v}`).join(' · '))}</p>`:''}
       <table class=mt><thead><tr><th>LIDER<span class=zh>负责人</span></th><th>ESPECIALIDAD<span class=zh>专业</span></th><th>ACTIVIDAD<span class=zh>工作内容</span></th><th>UBICACIÓN<span class=zh>位置</span></th><th>SUPERVISOR<span class=zh>主管</span></th>${headCols}<th>Total<span class=zh>总计</span></th></tr></thead>
       <tbody>${filasHtml||`<tr><td colspan="${6+cargos.keys.length}">Sin actividades en el catálogo</td></tr>`}
-      ${fila('aus','NO ASISTIÓ / 缺勤',ausVals,rep.noAsistieron,rep.ausentes.ubicacion)}
+      ${fila('aus','NO ASISTIÓ / 缺勤',ausVals,rep.noAsistieron)}
       ${fila('tot','TOTAL ASISTIERON / 出勤总计',totVals,rep.asistieron,'Cada persona cuenta una vez')}
       ${fila('rep','TOTAL REPORTADO / 报告总计',totVals.map((v,i)=>v+ausVals[i]),rep.asistieron+rep.noAsistieron)}
       </tbody></table>
