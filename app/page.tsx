@@ -9,7 +9,7 @@ import * as XLSX from 'xlsx';
 import ExcelJS from 'exceljs';
 
 // ── TIPOS ─────────────────────────────────────────────────────────
-type AppView = 'home'|'especialidad'|'planear'|'asistencia'|'reporte'|'aprobacion'|'solicitudes'|'dashboard'|'informes'|'catalogos'|'maquinaria'|'config_act'|'usuarios';
+type AppView = 'home'|'especialidad'|'configuracion'|'direccion'|'planear'|'asistencia'|'reporte'|'aprobacion'|'solicitudes'|'dashboard'|'informes'|'catalogos'|'maquinaria'|'config_act'|'usuarios';
 
 interface EspAct  { id:string; especialidad_es:string; especialidad_en:string; actividad_es:string; actividad_en:string; activo?:boolean; }
 interface Area     { id:string; area_es:string; area_en:string; activo?:boolean; }
@@ -750,7 +750,7 @@ export default function App() {
   const canViewDashboard=['admin','lider','tecnico','gerencia','visualizador'].includes(u.rol);
 
   function cambiarVista(v:AppView){
-    if(u.rol==='visualizador'&&v!=='dashboard'&&v!=='home'){
+    if(u.rol==='visualizador'&&!['dashboard','home','especialidad'].includes(v)){
       showToast('info','Tu rol solo permite ver el Dashboard');return;
     }
     setView(v);
@@ -760,15 +760,18 @@ export default function App() {
     <div className="min-h-screen flex flex-col">
       <Header user={u} onLogout={handleLogout} setView={cambiarVista} currentView={view} notifs={notifs} onReadNotifs={marcarLeidas}/>
       <main className="flex-1 p-3 sm:p-5 pb-28 md:pb-5 max-w-7xl mx-auto w-full">
+        <RutaActual view={view} espActiva={espActiva} catalogs={catalogs} setView={cambiarVista}/>
         {view==='home'       &&<HomeScreen user={u} setView={cambiarVista} notifs={notifs} catalogs={catalogs} onEntrarEsp={setEspActiva}/>}
         {view==='especialidad'&&<EspecialidadHub user={u} catalogs={catalogs} espId={espActiva} setView={cambiarVista}/>}
-        {view==='planear'    &&canPlanear&&<PlaneacionModule key={espActiva} user={u} catalogs={catalogs} maquinaria={maquinaria} showToast={showToast} readOnly={u.rol==='cliente'} espInicial={espActiva}/>}
+        {view==='planear'    &&canPlanear&&<PlaneacionModule key={espActiva} user={u} catalogs={catalogs} maquinaria={maquinaria} showToast={showToast} readOnly={u.rol==='cliente'} espInicial={espActiva===TODAS?'':espActiva}/>}
         {view==='asistencia' &&canAsistencia&&<AsistenciaModule key={espActiva} user={u} catalogs={catalogs} showToast={showToast} setView={cambiarVista} espInicial={espActiva}/>}
         {view==='reporte'    &&canReporte&&<ReporteModule key={espActiva} user={u} catalogs={catalogs} maquinaria={maquinaria} configActs={configActs} showToast={showToast} setView={cambiarVista} espInicial={espActiva}/>}
+        {view==='configuracion'&&<ConfiguracionHub user={u} setView={cambiarVista}/>}
+        {view==='direccion'&&verDireccion(u)&&<DireccionHub user={u} setView={cambiarVista}/>}
         {view==='aprobacion' &&canApprove&&<AprobacionModule user={u} catalogs={catalogs} configActs={configActs} showToast={showToast} onRefreshNotifs={()=>loadNotifs(u.id)}/>}
         {view==='solicitudes'&&canApprove&&<SolicitudesModule user={u} catalogs={catalogs} showToast={showToast}/>}
-        {view==='dashboard'  &&canViewDashboard&&<DashboardModule catalogs={catalogs} configActs={configActs} showToast={showToast}/>}
-        {view==='informes'   &&canViewReports&&<InformesModule user={u} catalogs={catalogs} configActs={configActs} maquinaria={maquinaria} showToast={showToast}/>}
+        {view==='dashboard'  &&canViewDashboard&&<DashboardModule key={espActiva} catalogs={catalogs} configActs={configActs} showToast={showToast} espInicial={espActiva}/>}
+        {view==='informes'   &&canViewReports&&<InformesModule key={espActiva} user={u} catalogs={catalogs} configActs={configActs} maquinaria={maquinaria} showToast={showToast} espInicial={espActiva}/>}
         {view==='catalogos'  &&u.rol==='admin'&&<CatalogosModule catalogs={catalogs} onRefresh={loadCatalogs} showToast={showToast}/>}
         {view==='maquinaria' &&u.rol==='admin'&&<MaquinariaModule maquinaria={maquinaria} onRefresh={loadCatalogs} showToast={showToast}/>}
         {view==='config_act' &&u.rol==='admin'&&<ConfigActModule user={u} configActs={configActs} catalogs={catalogs} onRefresh={loadCatalogs} showToast={showToast}/>}
@@ -806,7 +809,7 @@ function IconoEsp({nombre,size=40}:{nombre:string;size?:number}){
 }
 
 // ── HEADER ────────────────────────────────────────────────────────
-interface TabDef{ key:AppView; label:string; icono:string; show:boolean; grupo:'dia'|'seguimiento'|'admin' }
+interface TabDef{ key:AppView; label:string; icono:string; show:boolean; grupo:'dia'|'seguimiento'|'admin'; ayuda?:string }
 function tabsPara(user:Profile):TabDef[]{
   const r=user.rol;
   return [
@@ -814,14 +817,14 @@ function tabsPara(user:Profile):TabDef[]{
     {key:'planear',    label:'Planear',      icono:'planeacion', grupo:'dia',          show:['admin','lider','tecnico','gerencia','cliente'].includes(r)},
     {key:'asistencia', label:'Asistencia',   icono:'asistencia', grupo:'dia',          show:['admin','lider','tecnico','gerencia'].includes(r)},
     {key:'reporte',    label:'Reporte',      icono:'reporte',    grupo:'dia',          show:['admin','lider','tecnico','gerencia'].includes(r)},
-    {key:'aprobacion', label:'Aprobar',      icono:'check',      grupo:'seguimiento',  show:['admin','lider'].includes(r)},
-    {key:'solicitudes',label:'Solicitudes',  icono:'charla',     grupo:'seguimiento',  show:['admin','lider'].includes(r)},
-    {key:'dashboard',  label:'Dashboard',    icono:'avance',     grupo:'seguimiento',  show:['admin','lider','tecnico','gerencia','visualizador'].includes(r)},
-    {key:'informes',   label:'Informes',     icono:'reporte',    grupo:'seguimiento',  show:['admin','lider','tecnico','gerencia'].includes(r)},
-    {key:'catalogos',  label:'Catálogos',    icono:'mas',        grupo:'admin',        show:r==='admin'},
-    {key:'maquinaria', label:'Maquinaria',   icono:'maquina',    grupo:'admin',        show:r==='admin'},
-    {key:'config_act', label:'Config. act.', icono:'planeacion', grupo:'admin', show:r==='admin'},
-    {key:'usuarios',   label:'Usuarios',     icono:'usuario',    grupo:'admin',        show:r==='admin'},
+    {key:'dashboard',  label:'Dashboard',    icono:'avance',     grupo:'seguimiento',  show:['admin','lider','tecnico','gerencia','visualizador'].includes(r), ayuda:'Avance, metas y gráficas'},
+    {key:'informes',   label:'Informes',     icono:'reporte',    grupo:'seguimiento',  show:['admin','lider','tecnico','gerencia'].includes(r), ayuda:'Excel y PDF por rango de fechas'},
+    {key:'aprobacion', label:'Aprobar',      icono:'check',      grupo:'admin',        show:['admin','lider'].includes(r), ayuda:'Revisar y aprobar los reportes del día'},
+    {key:'solicitudes',label:'Solicitudes',  icono:'charla',     grupo:'admin',        show:['admin','lider'].includes(r), ayuda:'Permisos para reportar días anteriores'},
+    {key:'maquinaria', label:'Maquinaria',   icono:'maquina',    grupo:'admin',        show:r==='admin', ayuda:'Equipos, estado y horas'},
+    {key:'config_act', label:'Config. act.', icono:'planeacion', grupo:'admin',        show:r==='admin', ayuda:'Tipo, unidad, meta y gráfica de cada actividad'},
+    {key:'catalogos',  label:'Catálogos',    icono:'mas',        grupo:'admin',        show:r==='admin', ayuda:'Especialidades, áreas, personal, líderes y mapa'},
+    {key:'usuarios',   label:'Usuarios',     icono:'usuario',    grupo:'admin',        show:r==='admin', ayuda:'Crear usuarios, roles y accesos'},
   ];
 }
 const ROL_TEXTO:Record<string,string>={admin:'Administrador',lider:'Líder',tecnico:'Técnico',gerencia:'Gerencia',cliente:'Cliente',visualizador:'Visualizador'};
@@ -910,7 +913,7 @@ function MenuInferior({user,currentView,setView}:{user:Profile;currentView:AppVi
             {(['seguimiento','admin'] as const).map(g=>{
               const items=resto.filter(t=>t.grupo===g); if(!items.length) return null;
               return <div key={g} className="mb-4">
-                <div className="text-xs font-bold uppercase tracking-wide text-suave mb-2 px-1">{g==='seguimiento'?'Seguimiento':'Administración'}</div>
+                <div className="text-xs font-bold uppercase tracking-wide text-suave mb-2 px-1">{g==='seguimiento'?'Seguimiento':'Configuración'}</div>
                 <div className="grid grid-cols-3 gap-2">{items.map(t=>(
                   <button key={t.key} onClick={()=>ir(t.key)} className={`card p-3 flex flex-col items-center gap-1.5 text-xs font-semibold text-center ${currentView===t.key?'!border-marca text-marca':''}`}>
                     <Icono nombre={t.icono}/>{t.label}
@@ -1080,20 +1083,94 @@ function HomeScreen({user,setView,notifs,catalogs,onEntrarEsp}:{
         </section>
       )}
 
-      {tabs.filter(t=>t.grupo!=='dia').length>0&&(
+      {(verDireccion(user)||tabs.some(t=>t.grupo==='admin'))&&(
         <section>
-          <h2 className="text-xs font-bold uppercase tracking-wide text-suave mb-2.5">Seguimiento y administración</h2>
-          <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
-            {tabs.filter(t=>t.grupo!=='dia').map(t=>(
-              <button key={t.key} onClick={()=>setView(t.key)} className={`card p-3 flex flex-col items-center gap-1.5 text-center text-xs font-semibold hover:shadow-md transition ${t.grupo==='admin'?'text-suave':'text-tinta'}`}>
-                <span className={`grid place-items-center w-10 h-10 rounded-xl ${t.key==='dashboard'?'bg-bosque text-sol':'bg-marca-claro text-marca'}`}><Icono nombre={t.icono}/></span>{t.label}
+          <h2 className="text-xs font-bold uppercase tracking-wide text-suave mb-2.5">Proyecto</h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {verDireccion(user)&&(
+              <button onClick={()=>{onEntrarEsp(TODAS);setView('direccion');}} className="rounded-2xl bg-bosque text-white p-4 flex items-center gap-3 text-left hover:brightness-110 transition">
+                <span className="grid place-items-center w-11 h-11 rounded-xl bg-sol text-bosque shrink-0"><Icono nombre="avance"/></span>
+                <span><span className="block font-bold text-[16px]">Dirección</span><span className="block text-[13px] text-white/75">Planeaciones, asistencia, reportes, informes y dashboard de todo el proyecto</span></span>
               </button>
-            ))}
+            )}
+            {tabs.some(t=>t.grupo==='admin')&&(
+              <button onClick={()=>setView('configuracion')} className="card p-4 flex items-center gap-3 text-left hover:shadow-md transition">
+                <span className="grid place-items-center w-11 h-11 rounded-xl bg-marca-claro text-marca shrink-0"><Icono nombre="mas"/></span>
+                <span><span className="block font-bold text-[16px]">Configuración</span><span className="block text-[13px] text-suave">Aprobar, maquinaria, actividades, catálogos y usuarios</span></span>
+              </button>
+            )}
           </div>
         </section>
       )}
     </div>
   );
+}
+
+// ── BARRA DE RUTA ─────────────────────────────────────────────────
+// Muestra dónde está el usuario (Forestal · Planeación, Dirección · Informes…) y cómo volver.
+const NOMBRE_VISTA:Partial<Record<AppView,string>>={planear:'Planeación',asistencia:'Asistencia',reporte:'Reporte del día',dashboard:'Dashboard',informes:'Informes',
+  aprobacion:'Aprobar',solicitudes:'Solicitudes',maquinaria:'Maquinaria',config_act:'Configurar actividades',catalogos:'Catálogos',usuarios:'Usuarios'};
+function RutaActual({view,espActiva,catalogs,setView}:{view:AppView;espActiva:string;catalogs:Catalogs|null;setView:(v:AppView)=>void}){
+  const nombre=NOMBRE_VISTA[view]; if(!nombre) return null;
+  const deConfig=['solicitudes','maquinaria','config_act','catalogos','usuarios'].includes(view);
+  let padre:{texto:string;vista:AppView}|null=null;
+  if(deConfig) padre={texto:'Configuración',vista:'configuracion'};
+  else if(espActiva===TODAS) padre={texto:'Dirección',vista:'direccion'};
+  else if(espActiva){ const e=catalogs?.especialidades_actividades.find(x=>x.id===espActiva); if(e) padre={texto:e.especialidad_es,vista:'especialidad'}; }
+  else if(view==='aprobacion') padre={texto:'Configuración',vista:'configuracion'};
+  if(!padre) return null;
+  return(
+    <nav className="no-print flex items-center gap-1.5 text-[13px] mb-3 max-w-7xl" aria-label="Ruta">
+      <button onClick={()=>setView(padre!.vista)} className="inline-flex items-center gap-1 font-semibold text-marca hover:underline"><Icono nombre="atras" className="w-4 h-4"/>{padre.texto}</button>
+      <span className="text-tenue">/</span><span className="text-suave">{nombre}</span>
+    </nav>
+  );
+}
+
+// ── DIRECCIÓN Y CONFIGURACIÓN ─────────────────────────────────────
+// "Todas las especialidades": valor especial de espActiva para las vistas del proyecto completo.
+const TODAS='__todas';
+function verDireccion(user:Profile){ return ['admin','lider','gerencia'].includes(user.rol); }
+
+function MenuFunciones({titulo,subtitulo,icono,oscuro,items,setView}:{
+  titulo:string; subtitulo:string; icono:string; oscuro?:boolean;
+  items:{key:AppView;label:string;icono:string;ayuda:string}[]; setView:(v:AppView)=>void;
+}){
+  return(
+    <div className="space-y-5 max-w-3xl mx-auto">
+      <button onClick={()=>setView('home')} className="inline-flex items-center gap-1 text-[13px] font-medium text-suave hover:text-marca"><Icono nombre="atras" className="w-4 h-4"/>Inicio</button>
+      <section className="flex items-center gap-3">
+        <span className={`grid place-items-center w-[52px] h-[52px] rounded-2xl shrink-0 ${oscuro?'bg-bosque text-sol':'bg-marca-claro text-marca'}`}><Icono nombre={icono}/></span>
+        <div><h1 className="text-2xl font-bold tracking-tight leading-tight">{titulo}</h1><p className="text-[13px] text-suave">{subtitulo}</p></div>
+      </section>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        {items.map(t=>(
+          <button key={t.key} onClick={()=>setView(t.key)} className="card p-4 flex items-center gap-3 text-left hover:shadow-md hover:border-[#c9d3e3] transition">
+            <span className={`grid place-items-center w-11 h-11 rounded-xl shrink-0 ${oscuro?'bg-bosque text-sol':'bg-marca-claro text-marca'}`}><Icono nombre={t.icono}/></span>
+            <span className="flex-1 min-w-0"><span className="block font-semibold">{t.label}</span><span className="block text-[13px] text-suave">{t.ayuda}</span></span>
+            <Icono nombre="adelante" className="w-4 h-4 text-tenue"/>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function DireccionHub({user,setView}:{user:Profile;setView:(v:AppView)=>void}){
+  const ok=new Set(tabsPara(user).filter(t=>t.show).map(t=>t.key));
+  const items=([
+    {key:'planear',label:'Planeaciones',icono:'planeacion',ayuda:'Consultar y exportar la planeación por rango, PDF y Excel bilingüe'},
+    {key:'asistencia',label:'Asistencia',icono:'asistencia',ayuda:'Todas las especialidades del día y reporte de distribución ES / 中文'},
+    {key:'aprobacion',label:'Reportes del día',icono:'reporte',ayuda:'Consolidado de los reportes enviados por especialidad'},
+    {key:'informes',label:'Informes',icono:'reporte',ayuda:'Excel y PDF del proyecto por rango de fechas'},
+    {key:'dashboard',label:'Dashboard',icono:'avance',ayuda:'Avance, metas, asistencia, maquinaria e incidentes'},
+  ] as {key:AppView;label:string;icono:string;ayuda:string}[]).filter(t=>ok.has(t.key));
+  return <MenuFunciones titulo="Dirección" subtitulo="Todo el proyecto, todas las especialidades" icono="avance" oscuro items={items} setView={setView}/>;
+}
+
+function ConfiguracionHub({user,setView}:{user:Profile;setView:(v:AppView)=>void}){
+  const items=tabsPara(user).filter(t=>t.show&&t.grupo==='admin').map(t=>({key:t.key,label:t.key==='config_act'?'Configurar actividades':t.label,icono:t.icono,ayuda:t.ayuda||''}));
+  return <MenuFunciones titulo="Configuración" subtitulo="Aprobaciones y datos base de la app" icono="mas" items={items} setView={setView}/>;
 }
 
 // ── INICIO DE UNA ESPECIALIDAD ────────────────────────────────────
@@ -1131,6 +1208,8 @@ function EspecialidadHub({user,catalogs,espId,setView}:{user:Profile;catalogs:Ca
   if(!esp) return <div className="card p-6 text-center text-suave">Elige una especialidad desde el inicio.</div>;
   const e=estiloEsp(esp.especialidad_es);
   const puedeAprobar=['admin','lider'].includes(user.rol);
+  const visibles=tabsPara(user).filter(t=>t.show);
+  const seguimiento=visibles.filter(t=>t.grupo==='seguimiento');
   const tareas:{key:AppView;titulo:string;ayuda:string;icono:string;hecha:boolean}[]=[
     {key:'planear',titulo:'Planeación',ayuda:'Qué se hace, dónde y con quién',icono:'planeacion',hecha:!!st&&st.actividades>0},
     {key:'asistencia',titulo:'Asistencia',ayuda:'Quién llegó realmente',icono:'asistencia',hecha:!!st&&st.asistencia},
@@ -1145,7 +1224,7 @@ function EspecialidadHub({user,catalogs,espId,setView}:{user:Profile;catalogs:Ca
         <IconoEsp nombre={esp.especialidad_es} size={52}/>
         <div><p className="text-[13px] text-suave">{fechaLarga()}</p><h1 className="text-2xl font-bold tracking-tight leading-tight" style={{color:e.color}}>{esp.especialidad_es}</h1></div>
       </section>
-      <section className="card p-4">
+      {visibles.some(t=>t.grupo==='dia')&&<section className="card p-4">
         <div className="flex items-center gap-4">
           <div className="relative w-14 h-14 shrink-0" role="img" aria-label={`${hechas} de 3 tareas`}>
             <svg viewBox="0 0 56 56" className="w-14 h-14 -rotate-90"><circle cx="28" cy="28" r="23" fill="none" stroke="#edf0f5" strokeWidth="7"/><circle cx="28" cy="28" r="23" fill="none" stroke={hechas===3?'#1d7a46':'#003b7a'} strokeWidth="7" strokeLinecap="round" strokeDasharray={`${(hechas/3)*144.5} 144.5`}/></svg>
@@ -1168,11 +1247,21 @@ function EspecialidadHub({user,catalogs,espId,setView}:{user:Profile;catalogs:Ca
           ))}
         </ol>
         {st&&siguiente&&<button onClick={()=>setView(siguiente.key)} className="btn-sol w-full !min-h-[50px] !text-base mt-1">Continuar con {siguiente.titulo.toLowerCase()}<Icono nombre="adelante" className="w-5 h-5"/></button>}
-      </section>
-      <section className="grid grid-cols-2 gap-2.5">
-        <button onClick={()=>setView('dashboard')} className="card p-3.5 flex items-center gap-3 text-left hover:shadow-md"><span className="grid place-items-center w-10 h-10 rounded-xl bg-bosque text-sol"><Icono nombre="avance"/></span><span className="font-semibold text-sm">Avance y gráficas</span></button>
-        {puedeAprobar&&<button onClick={()=>setView('aprobacion')} className="card p-3.5 flex items-center gap-3 text-left hover:shadow-md"><span className="grid place-items-center w-10 h-10 rounded-xl bg-marca-claro text-marca"><Icono nombre="check"/></span><span className="font-semibold text-sm">Aprobar reportes</span></button>}
-      </section>
+      </section>}
+      {seguimiento.length>0&&(
+        <section>
+          <h2 className="text-xs font-bold uppercase tracking-wide text-suave mb-2.5">Seguimiento de {esp.especialidad_es}</h2>
+          <div className="grid grid-cols-2 gap-2.5">
+            {seguimiento.map(t=>(
+              <button key={t.key} onClick={()=>setView(t.key)} className="card p-3.5 flex items-center gap-3 text-left hover:shadow-md">
+                <span className={`grid place-items-center w-10 h-10 rounded-xl shrink-0 ${t.key==='dashboard'?'bg-bosque text-sol':'bg-marca-claro text-marca'}`}><Icono nombre={t.icono}/></span>
+                <span><span className="block font-semibold text-sm">{t.label}</span><span className="block text-xs text-suave">{t.ayuda}</span></span>
+              </button>
+            ))}
+            {puedeAprobar&&<button onClick={()=>setView('aprobacion')} className="card p-3.5 flex items-center gap-3 text-left hover:shadow-md"><span className="grid place-items-center w-10 h-10 rounded-xl bg-verde-claro text-verde shrink-0"><Icono nombre="check"/></span><span><span className="block font-semibold text-sm">Aprobar</span><span className="block text-xs text-suave">Reportes pendientes</span></span></button>}
+          </div>
+        </section>
+      )}
     </div>
   );
 }
@@ -2148,7 +2237,7 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial=''}:{
   // Especialidad a reportar: por defecto la propia del usuario, pero cualquiera puede cambiarla
   // (ej. cubrir a alguien que no puede) y "" = Todas, para que admin pueda cargar/garantizar la
   // asistencia completa del día si hace falta.
-  const[espId,setEspId]=useState(espInicial||user.especialidad_id||'');
+  const[espId,setEspId]=useState(espInicial===TODAS?'':(espInicial||user.especialidad_id||''));
   const[grupos,setGrupos]=useState<AsistActividadGrupo[]>([]);
   const[actsDelDia,setActsDelDia]=useState<Record<string,unknown>[]>([]);
   const[loading,setLoading]=useState(false);
@@ -2441,7 +2530,7 @@ function ReporteModule({user,catalogs,maquinaria,configActs,showToast,setView,es
 }){
   const[step,setStep]=useState(1);
   const[fecha,setFecha]=useState(today());
-  const[espId,setEspId]=useState(espInicial||user.especialidad_id||'');
+  const[espId,setEspId]=useState((espInicial!==TODAS&&espInicial)||user.especialidad_id||'');
   const[jornadaHrs,setJornadaHrs]=useState(9);
   const[clima,setClima]=useState('despejado');
   const[susps,setSusps]=useState<SuspItem[]>([]);
@@ -3638,10 +3727,18 @@ function SolicitudesModule({user,catalogs,showToast}:{user:Profile;catalogs:Cata
 }
 
 // ── DASHBOARD MEJORADO ────────────────────────────────────────────
-function DashboardModule({catalogs,configActs,showToast}:{catalogs:Catalogs|null;configActs:ConfigAct[];showToast:(k:'ok'|'err'|'info',m:string)=>void}){
+// Id de la especialidad elegida, expresado como lo usan los filtros de Dashboard e Informes (uno por nombre).
+function filtroEspInicial(catalogs:Catalogs|null,espId:string):string[]{
+  if(!catalogs||!espId) return [];
+  const nombre=normKey(catalogs.especialidades_actividades.find(e=>e.id===espId)?.especialidad_es||'');
+  const rep=uniqueEsp(catalogs.especialidades_actividades).find(e=>normKey(e.especialidad_es||'')===nombre);
+  return rep?[rep.id]:[];
+}
+
+function DashboardModule({catalogs,configActs,showToast,espInicial=''}:{catalogs:Catalogs|null;configActs:ConfigAct[];showToast:(k:'ok'|'err'|'info',m:string)=>void;espInicial?:string}){
   const[fechaIni,setFechaIni]=useState(new Date(Date.now()-7*86400000).toISOString().split('T')[0]);
   const[fechaFin,setFechaFin]=useState(today());
-  const[espIds,setEspIds]=useState<string[]>([]);
+  const[espIds,setEspIds]=useState<string[]>(()=>filtroEspInicial(catalogs,espInicial));
   const[actIds,setActIds]=useState<string[]>([]);
   const[incluirPersonal,setIncluirPersonal]=useState(false);
   const[incluirMaquinaria,setIncluirMaquinaria]=useState(false);
@@ -4182,13 +4279,13 @@ function ActivityChart({c,catalogs,rowsRango,rowsCompleto,onNecesitoCompleto}:{
 }
 
 // ── INFORMES ──────────────────────────────────────────────────────
-function InformesModule({user,catalogs,configActs,maquinaria,showToast}:{
-  user:Profile; catalogs:Catalogs|null; configActs:ConfigAct[]; maquinaria:Maq[];
+function InformesModule({user,catalogs,configActs,maquinaria,showToast,espInicial=''}:{
+  user:Profile; catalogs:Catalogs|null; configActs:ConfigAct[]; maquinaria:Maq[]; espInicial?:string;
   showToast:(k:'ok'|'err'|'info',m:string)=>void;
 }){
   const[fechaIni,setFechaIni]=useState(new Date(Date.now()-7*86400000).toISOString().split('T')[0]);
   const[fechaFin,setFechaFin]=useState(today());
-  const[espIds,setEspIds]=useState<string[]>([]);
+  const[espIds,setEspIds]=useState<string[]>(()=>filtroEspInicial(catalogs,espInicial));
   const[areaIds,setAreaIds]=useState<string[]>([]);
   const[actIds,setActIds]=useState<string[]>([]);
   const[incluirPersonal,setIncluirPersonal]=useState(false);
