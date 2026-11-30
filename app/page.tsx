@@ -307,12 +307,12 @@ function buildReporteDiarioSheet(
 //  · Una fila por actividad REALIZADA ese día (por cada supervisor/ubicación); no se listan
 //    actividades del catálogo que nadie hizo.
 //  · Cada persona cuenta UNA sola vez, en una sola fila: así las filas suman exactamente el total.
-//    Si alguien estuvo en varias actividades (p. ej. un supervisor que lidera 4), cuenta en la fila
-//    donde figura como personal; si solo lideró, en la primera actividad que lideró. Su nombre
-//    sigue apareciendo como supervisor en todas las que lideró.
+//    Si alguien estuvo en varias actividades (p. ej. un supervisor que lidera 4), cuenta en la
+//    PRIMERA en la que aparece; en las demás solo se relaciona (su nombre sigue como supervisor).
 //  · Columnas de cargo (Residente ambiental + 15 del formato + cargos adicionales del catálogo)
 //    cuentan a los que ASISTIERON. Al final de cada fila: Incapacidad, Inasistencia (resto de
-//    ausencias), Asistencia y Total (= Incapacidad + Inasistencia + Asistencia).
+//    ausencias), Asistencia y Total (= Incapacidad + Inasistencia + Asistencia). La incapacidad va
+//    aparte (p. ej. una incapacidad prolongada) para que no cuente como inasistencia ni como asistencia.
 
 interface AsistMatrizFila {
   especialidadDisplay:string; liderDisplay:string; actividad_es:string; ubicacion:string;
@@ -399,16 +399,17 @@ function buildReporteAsistDia(
 
   // Cada persona en una sola fila.
   const idx=new Map(instancias.map((a,i)=>[a.id as string,i]));
-  const porDoc=new Map<string,{fila:number;asistio:boolean;motivo:string;esLider:boolean;cargo:string}[]>();
+  const porDoc=new Map<string,{fila:number;asistio:boolean;motivo:string;cargo:string}[]>();
   asist.forEach(a=>{
     const i=idx.get(a.actividad_id as string); if(i===undefined) return;
     const doc=a.documento_personal as string;
     if(!porDoc.has(doc)) porDoc.set(doc,[]);
-    porDoc.get(doc)!.push({fila:i,asistio:!!a.asistio,motivo:(a.motivo_ausencia as string)||'',esLider:liderDe(instancias[i])?.documento===doc,cargo:cargoDe(a)});
+    porDoc.get(doc)!.push({fila:i,asistio:!!a.asistio,motivo:(a.motivo_ausencia as string)||'',cargo:cargoDe(a)});
   });
   porDoc.forEach(regs=>{
     const vino=regs.some(r=>r.asistio);
-    const candidatos=regs.filter(r=>r.asistio===vino).sort((a,b)=>Number(a.esLider)-Number(b.esLider)||a.fila-b.fila);
+    // Cuenta en la PRIMERA fila (en el orden del reporte) donde aparece; en las demás solo se relaciona.
+    const candidatos=regs.filter(r=>r.asistio===vino).sort((a,b)=>a.fila-b.fila);
     const r=candidatos[0];
     const f=filas[r.fila];
     if(vino){ const k=matrizKey(r.cargo); f.counts[k]=(f.counts[k]||0)+1; f.asistencia++; }
