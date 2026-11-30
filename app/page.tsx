@@ -1912,6 +1912,9 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false,esp
         </div>
       )}
 
+      <PlaneacionesDelDia fecha={fecha} espId={espInicial} user={user} catalogs={catalogs}/>
+
+      {!readOnly&&<h3 className="text-xs font-bold uppercase tracking-wide text-suave pt-1">Mi planeación</h3>}
       {!readOnly&&actividades.map((a,idx)=>(
         <ActCard key={a.uid} index={idx} act={a} catalogs={catalogs} maquinaria={maquinaria}
           blockedMap={blockedMap} readOnly={isRO} documentosLiderYPersonal={documentosLiderYPersonal}
@@ -1932,6 +1935,101 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false,esp
 }
 
 // ── ActCard CON PANEL RESUMEN ─────────────────────────────────────
+// ── PLANEACIONES DE OTRAS PERSONAS EN LA FECHA ────────────────────
+// La pantalla de Planear edita la planeación propia; aquí se ven, en solo lectura, las que hicieron
+// otras personas ese día en la especialidad elegida (o en todas, desde Dirección).
+function PlaneacionesDelDia({fecha,espId,user,catalogs}:{fecha:string;espId:string;user:Profile;catalogs:Catalogs|null}){
+  interface ActOtra{ id:string; actividad:string; area:string; lider:string; personas:{nombre:string;cargo:string}[] }
+  interface PlanOtro{ id:string; autor:string; estado:string; especialidad:string; actividades:ActOtra[] }
+  const[planes,setPlanes]=useState<PlanOtro[]|null>(null);
+  const[abierto,setAbierto]=useState<string|null>(null);
+  useEffect(()=>{
+    if(!catalogs||!fecha) return;
+    let vivo=true;
+    (async()=>{
+      const filas=catalogs.especialidades_actividades;
+      let ids:string[]|null=null;
+      if(espId&&espId!==TODAS){
+        const k=normKey(filas.find(e=>e.id===espId)?.especialidad_es||'');
+        ids=filas.filter(e=>normKey(e.especialidad_es||'')===k).map(e=>e.id);
+      }
+      let q=supabase.from('actividades_programadas').select('*').eq('fecha',fecha).neq('usuario_id',user.id).lte('created_at',noCacheTs());
+      if(ids?.length) q=q.in('especialidad_id',ids);
+      const{data:acts}=await q;
+      const actsArr=(acts||[]) as Record<string,unknown>[];
+      if(!actsArr.length){ if(vivo) setPlanes([]); return; }
+      const progIds=[...new Set(actsArr.map(a=>a.programacion_id as string))];
+      const actIds=actsArr.map(a=>a.id as string);
+      const[{data:progs},{data:pa}]=await Promise.all([
+        supabase.from('programaciones').select('id,usuario_nombre,estado').in('id',progIds),
+        supabase.from('personal_asignado').select('actividad_programada_id,documento_personal').in('actividad_programada_id',actIds).lte('created_at',noCacheTs()),
+      ]);
+      const persona=(doc:string)=>{ const p=catalogs.personal.find(x=>x.documento===doc)||catalogs.lideres.find(x=>x.documento===doc); return {nombre:p?.nombre||doc,cargo:p?.cargo_es||''}; };
+      const out:PlanOtro[]=((progs||[]) as Record<string,unknown>[]).map(pr=>{
+        const mias=actsArr.filter(a=>a.programacion_id===pr.id);
+        return {
+          id:pr.id as string, autor:(pr.usuario_nombre as string)||'—', estado:(pr.estado as string)||'',
+          especialidad:[...new Set(mias.map(a=>filas.find(e=>e.id===a.especialidad_id)?.especialidad_es||''))].filter(Boolean).join(', '),
+          actividades:mias.map(a=>{
+            const lid=catalogs.lideres.find(l=>l.id===a.lider_id);
+            return {
+              id:a.id as string,
+              actividad:filas.find(e=>e.id===a.actividad_id)?.actividad_es||'Actividad',
+              area:catalogs.areas.find(x=>x.id===a.area_id)?.area_es||'',
+              lider:lid?`${lid.nombre}${lid.cargo_es?` · ${lid.cargo_es}`:''}`:'',
+              personas:((pa||[]) as Record<string,unknown>[]).filter(x=>x.actividad_programada_id===a.id).map(x=>persona(x.documento_personal as string)),
+            };
+          }),
+        };
+      }).sort((a,b)=>a.especialidad.localeCompare(b.especialidad,'es')||a.autor.localeCompare(b.autor,'es'));
+      if(vivo) setPlanes(out);
+    })().catch(()=>{ if(vivo) setPlanes([]); });
+    return()=>{vivo=false;};
+  },[fecha,espId,user.id,catalogs]);
+
+  if(planes===null) return null;
+  const nAct=planes.reduce((s,p)=>s+p.actividades.length,0);
+  const nPers=new Set(planes.flatMap(p=>p.actividades.flatMap(a=>a.personas.map(x=>x.nombre)))).size;
+  return(
+    <section>
+      <h3 className="text-xs font-bold uppercase tracking-wide text-suave mb-2">Planeado por otras personas · {fecha}</h3>
+      {!planes.length?(
+        <div className="card p-4 text-sm text-suave">Nadie más ha planeado {espId&&espId!==TODAS?'esta especialidad':''} para esta fecha.</div>
+      ):(
+        <div className="card overflow-hidden">
+          <div className="px-4 py-2.5 text-[13px] text-suave border-b border-linea">{planes.length} planeación(es) · {nAct} actividad(es) · {nPers} persona(s)</div>
+          <ul className="divide-y divide-linea">
+            {planes.map(p=>(
+              <li key={p.id}>
+                <button onClick={()=>setAbierto(abierto===p.id?null:p.id)} className="w-full text-left px-4 py-3 flex items-center gap-3 hover:bg-fondo">
+                  <IconoEsp nombre={p.especialidad.split(',')[0]} size={36}/>
+                  <span className="flex-1 min-w-0">
+                    <span className="block font-semibold text-sm">{p.especialidad||'Sin especialidad'} · {p.autor}</span>
+                    <span className="block text-xs text-suave">{p.actividades.length} actividad(es) · {p.actividades.reduce((s,a)=>s+a.personas.length,0)} persona(s)</span>
+                  </span>
+                  <span className={p.estado==='enviado'?'badge-enviado':'badge-borrador'}>{p.estado==='enviado'?'Enviada':'Borrador'}</span>
+                  <Icono nombre={abierto===p.id?'atras':'adelante'} className={`w-4 h-4 text-tenue ${abierto===p.id?'-rotate-90':''}`}/>
+                </button>
+                {abierto===p.id&&(
+                  <div className="px-4 pb-4 space-y-3">
+                    {p.actividades.map(a=>(
+                      <div key={a.id} className="rounded-xl border border-linea p-3">
+                        <div className="font-semibold text-sm">{a.actividad}</div>
+                        <div className="text-xs text-suave">{[a.area,a.lider&&`Líder: ${a.lider}`].filter(Boolean).join(' · ')}</div>
+                        {a.personas.length>0&&<ol className="mt-2 text-[13px] space-y-0.5 list-decimal pl-5">{a.personas.map((x,i)=><li key={i}>{x.nombre}{x.cargo&&<span className="text-suave"> · {x.cargo}</span>}</li>)}</ol>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function ActCard({index,act,catalogs,maquinaria,blockedMap,readOnly,otherUsedPersonalIds,documentosLiderYPersonal,onChange,onRemove}:{
   index:number; act:ActForm; catalogs:Catalogs|null; maquinaria:Maq[];
   blockedMap:Record<string,string>; readOnly:boolean; otherUsedPersonalIds:string[];
