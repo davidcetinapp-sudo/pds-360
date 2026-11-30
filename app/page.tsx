@@ -327,6 +327,7 @@ interface ReporteAsistDia {
   repetidos:{nombre:string;veces:number}[];
   totalesPorCargo:Record<string,number>; // presentes, sin duplicar
   asistieron:number; noAsistieron:number; personalCatalogo:number; sinRegistrar:number;
+  alcance:string; porEspecialidad:boolean;
 }
 
 function motivoCategoria(m:string|null|undefined):string{
@@ -356,7 +357,16 @@ function buildReporteAsistDia(
   asist:Record<string,unknown>[],
   personalMap:Record<string,{nombre:string;cargo_es:string}>,
   catalogs:Catalogs,
+  espFiltro='',
 ):ReporteAsistDia{
+  // Dentro de una especialidad el reporte sale solo con ella; desde Dirección, con todo el proyecto.
+  const idsEsp=espFiltro?idsMismaEspecialidad(catalogs,[espFiltro]):[];
+  const alcance=espFiltro?(catalogs.especialidades_actividades.find(e=>e.id===espFiltro)?.especialidad_es||''):'Todas las especialidades';
+  if(idsEsp.length){
+    actsDia=actsDia.filter(a=>idsEsp.includes(a.especialidad_id as string));
+    const actIds=new Set(actsDia.map(a=>a.id as string));
+    asist=asist.filter(a=>actIds.has(a.actividad_id as string));
+  }
   const lideres=catalogs.lideres||[];
   const persCat=catalogs.personal||[];
   const infoDe=(a:Record<string,unknown>)=>{
@@ -388,7 +398,7 @@ function buildReporteAsistDia(
     instanciasPorCatalogo.get(catId)!.push(a);
   });
 
-  const catalogo=(catalogs.especialidades_actividades||[]).filter(e=>e.activo!==false)
+  const catalogo=(catalogs.especialidades_actividades||[]).filter(e=>e.activo!==false&&(!idsEsp.length||idsEsp.includes(e.id)))
     .slice().sort((a,b)=>a.especialidad_es.localeCompare(b.especialidad_es));
   const filas:AsistMatrizFila[]=[];
   catalogo.forEach(cat=>{
@@ -451,10 +461,14 @@ function buildReporteAsistDia(
   persCat.filter(p=>p.activo!==false).forEach(p=>activosMap.set(p.documento,p.documento));
   lideres.filter(l=>l.activo!==false).forEach(l=>activosMap.set(l.documento,l.documento));
   const activos=[...activosMap.values()].map(documento=>({documento}));
+  const porEspecialidad=idsEsp.length>0;
   return {
     cargos,filas,ausentes,motivos,repetidos,totalesPorCargo,
     asistieron:presentes.size, noAsistieron:yaAusente.size,
-    personalCatalogo:activos.length, sinRegistrar:activos.filter(p=>!registrados.has(p.documento)).length,
+    // "Sin registrar" solo tiene sentido para todo el proyecto (el catálogo de personal no tiene especialidad).
+    personalCatalogo:porEspecialidad?presentes.size+yaAusente.size:activos.length,
+    sinRegistrar:porEspecialidad?0:activos.filter(p=>!registrados.has(p.documento)).length,
+    alcance,porEspecialidad,
   };
 }
 
@@ -496,7 +510,7 @@ function buildAsistenciaDiariaSheet(
   ws.getCell(tituloRow.number,N-3).border={...ws.getCell(tituloRow.number,N-3).border,left:{style:'thin'}};
 
   // Resumen del día
-  const resumen=ws.addRow([`Asistieron: ${rep.asistieron}   ·   No asistieron: ${rep.noAsistieron}   ·   Personal del proyecto: ${rep.personalCatalogo}   ·   Sin registrar: ${rep.sinRegistrar}`]);
+  const resumen=ws.addRow([`${rep.alcance}   ·   Asistieron: ${rep.asistieron}   ·   No asistieron: ${rep.noAsistieron}${rep.porEspecialidad?'':`   ·   Personal del proyecto: ${rep.personalCatalogo}   ·   Sin registrar: ${rep.sinRegistrar}`}`]);
   ws.mergeCells(resumen.number,1,resumen.number,N);
   resumen.height=20; resumen.getCell(1).font={size:12,bold:true}; resumen.getCell(1).alignment={vertical:'middle'};
 
@@ -807,14 +821,14 @@ export default function App() {
         {view==='home'       &&<HomeScreen user={u} setView={cambiarVista} notifs={notifs} catalogs={catalogs} onEntrarEsp={setEspActiva}/>}
         {view==='especialidad'&&<EspecialidadHub user={u} catalogs={catalogs} espId={espActiva} setView={cambiarVista}/>}
         {view==='planear'    &&canPlanear&&<PlaneacionModule key={espActiva} user={u} catalogs={catalogs} maquinaria={maquinaria} showToast={showToast} readOnly={u.rol==='cliente'} espInicial={espActiva===TODAS?'':espActiva} consolidado={espActiva===TODAS}/>}
-        {view==='asistencia' &&canAsistencia&&<AsistenciaModule key={espActiva} user={u} catalogs={catalogs} showToast={showToast} setView={cambiarVista} espInicial={espActiva}/>}
-        {view==='reporte'    &&canReporte&&<ReporteModule key={espActiva} user={u} catalogs={catalogs} maquinaria={maquinaria} configActs={configActs} showToast={showToast} setView={cambiarVista} espInicial={espActiva}/>}
+        {view==='asistencia' &&canAsistencia&&<AsistenciaModule key={espActiva} user={u} catalogs={catalogs} showToast={showToast} setView={cambiarVista} espInicial={espActiva} bloquearEsp={!!espActiva&&espActiva!==TODAS}/>}
+        {view==='reporte'    &&canReporte&&<ReporteModule key={espActiva} user={u} catalogs={catalogs} maquinaria={maquinaria} configActs={configActs} showToast={showToast} setView={cambiarVista} espInicial={espActiva} bloquearEsp={!!espActiva&&espActiva!==TODAS}/>}
         {view==='configuracion'&&<ConfiguracionHub user={u} setView={cambiarVista}/>}
         {view==='direccion'&&verDireccion(u)&&<DireccionHub user={u} setView={cambiarVista}/>}
         {view==='aprobacion' &&false&&<AprobacionModule user={u} catalogs={catalogs} configActs={configActs} showToast={showToast} onRefreshNotifs={()=>loadNotifs(u.id)}/>}
         {view==='solicitudes'&&canApprove&&<SolicitudesModule user={u} catalogs={catalogs} showToast={showToast}/>}
-        {view==='dashboard'  &&canViewDashboard&&<DashboardModule key={espActiva} catalogs={catalogs} configActs={configActs} showToast={showToast} espInicial={espActiva}/>}
-        {view==='informes'   &&canViewReports&&<InformesModule key={espActiva} user={u} catalogs={catalogs} configActs={configActs} maquinaria={maquinaria} showToast={showToast} espInicial={espActiva}/>}
+        {view==='dashboard'  &&canViewDashboard&&<DashboardModule key={espActiva} catalogs={catalogs} configActs={configActs} showToast={showToast} espInicial={espActiva} bloquearEsp={!!espActiva&&espActiva!==TODAS}/>}
+        {view==='informes'   &&canViewReports&&<InformesModule key={espActiva} user={u} catalogs={catalogs} configActs={configActs} maquinaria={maquinaria} showToast={showToast} espInicial={espActiva} bloquearEsp={!!espActiva&&espActiva!==TODAS}/>}
         {view==='catalogos'  &&u.rol==='admin'&&<CatalogosModule catalogs={catalogs} onRefresh={loadCatalogs} showToast={showToast}/>}
         {view==='maquinaria' &&u.rol==='admin'&&<MaquinariaModule maquinaria={maquinaria} onRefresh={loadCatalogs} showToast={showToast}/>}
         {view==='config_act' &&u.rol==='admin'&&<ConfigActModule user={u} configActs={configActs} catalogs={catalogs} onRefresh={loadCatalogs} showToast={showToast}/>}
@@ -1462,7 +1476,7 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false,esp
   const[showRange,setShowRange]=useState(false);
   const[rangeIni,setRangeIni]=useState(today());
   const[rangeFin,setRangeFin]=useState(today());
-  const[rangeEsps,setRangeEsps]=useState<string[]>([]);
+  const[rangeEsps,setRangeEsps]=useState<string[]>(()=>espInicial?filtroEspInicial(catalogs,espInicial):[]);
   const[rangeLoading,setRangeLoading]=useState(false);
   const espListRange=useMemo(()=>catalogs?uniqueEsp(catalogs.especialidades_actividades):[], [catalogs]);
   const{url:mapaUrl}=useMapaUrl();
@@ -1479,12 +1493,14 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false,esp
   async function fetchRangeData(){
     setRangeLoading(true);
     try{
-      let qP=supabase.from('programaciones').select('*').gte('fecha',rangeIni).lte('fecha',rangeFin);
-      if(rangeEsps.length) qP=qP.in('especialidad_id',rangeEsps);
-      const{data:progs}=await qP;
+      // programaciones no tiene especialidad: el filtro se aplica a las actividades (antes fallaba siempre).
+      const{data:progs}=await supabase.from('programaciones').select('*').gte('fecha',rangeIni).lte('fecha',rangeFin);
       if(!progs?.length){showToast('info','Sin planeaciones en ese rango');return null;}
       const progIds=(progs as Record<string,unknown>[]).map(p=>p.id as string);
-      const{data:acts}=await supabase.from('actividades_programadas').select('*').in('programacion_id',progIds);
+      const idsFiltro=idsMismaEspecialidad(catalogs,rangeEsps);
+      let qA=supabase.from('actividades_programadas').select('*').in('programacion_id',progIds);
+      if(idsFiltro.length) qA=qA.in('especialidad_id',idsFiltro);
+      const{data:acts}=await qA;
       if(!acts?.length){showToast('info','Sin actividades en ese rango');return null;}
       const actIds=(acts as Record<string,unknown>[]).map(a=>a.id as string);
       const{data:paRaw}=await supabase.from('personal_asignado').select('*').in('actividad_programada_id',actIds);
@@ -1758,7 +1774,10 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false,esp
       const{data:progs}=await supabase.from('programaciones').select('id').eq('fecha',fecha);
       if(!progs?.length){ showToast('info','Sin planeaciones para esta fecha'); return; }
       const progIds=(progs as{id:string}[]).map(p=>p.id);
-      const{data:actsRaw}=await supabase.from('actividades_programadas').select('*').in('programacion_id',progIds);
+      const idsFiltro=espInicial?idsMismaEspecialidad(catalogs,[espInicial]):[];
+      let qA=supabase.from('actividades_programadas').select('*').in('programacion_id',progIds);
+      if(idsFiltro.length) qA=qA.in('especialidad_id',idsFiltro);
+      const{data:actsRaw}=await qA;
       if(!actsRaw?.length){ showToast('info','Sin actividades para esta fecha'); return; }
       const acts=actsRaw as Record<string,unknown>[];
       const actProgIds=acts.map(a=>a.id as string);
@@ -1786,13 +1805,14 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false,esp
     if(!catalogs) return;
     setRangeLoading(true);
     try{
-      let qP=supabase.from('programaciones').select('*').gte('fecha',rangeIni).lte('fecha',rangeFin);
-      if(rangeEsps.length) qP=qP.in('especialidad_id',rangeEsps);
-      const{data:progsRaw}=await qP;
+      const{data:progsRaw}=await supabase.from('programaciones').select('*').gte('fecha',rangeIni).lte('fecha',rangeFin);
       if(!progsRaw?.length){ showToast('info','Sin planeaciones en ese rango'); return; }
       const progs=progsRaw as Record<string,unknown>[];
       const progIds=progs.map(p=>p.id as string);
-      const{data:actsRaw}=await supabase.from('actividades_programadas').select('*').in('programacion_id',progIds);
+      const idsFiltro=idsMismaEspecialidad(catalogs,rangeEsps);
+      let qA=supabase.from('actividades_programadas').select('*').in('programacion_id',progIds);
+      if(idsFiltro.length) qA=qA.in('especialidad_id',idsFiltro);
+      const{data:actsRaw}=await qA;
       if(!actsRaw?.length){ showToast('info','Sin actividades en ese rango'); return; }
       const acts=actsRaw as Record<string,unknown>[];
       const actIds=acts.map(a=>a.id as string);
@@ -1874,14 +1894,14 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false,esp
       )}
       {!readOnly&&(
         <div className="card p-4 flex flex-col sm:flex-row gap-3 items-end justify-between flex-wrap">
-          <div className="flex-1 min-w-[160px]"><label className="label">Fecha</label><input type="date" className="input" value={fecha} onChange={e=>{const v=e.target.value;setFecha(v);if(consolidado){setRangeIni(v);setRangeFin(v);}}}/></div>
+          <div className="flex-1 min-w-[160px]"><label className="label">Fecha</label><input type="date" className="input" value={fecha} onChange={e=>{const v=e.target.value;setFecha(v);if(consolidado||espInicial){setRangeIni(v);setRangeFin(v);}}}/></div>
           <div className="flex items-center gap-3 flex-wrap">
             {!consolidado&&estado==='nuevo'&&<span className="badge bg-slate-200 text-slate-700">Nuevo</span>}
             {!consolidado&&estado==='borrador'&&<span className="badge-borrador">Borrador</span>}
             {!consolidado&&estado==='enviado'&&<span className="badge-enviado">Enviado</span>}
             <button className="btn-secondary text-xs" disabled={diarioLoading} onClick={exportarExcel}>{diarioLoading?'Cargando…':'📥 Excel día'}</button>
             {/* En Dirección el PDF del día incluye las planeaciones de todas las personas. */}
-            <button className="btn-secondary text-xs" onClick={consolidado?exportRangePDF:imprimirPlan}>🖨️ PDF día</button>
+            <button className="btn-secondary text-xs" onClick={(consolidado||espInicial)?exportRangePDF:imprimirPlan}>🖨️ PDF día</button>
             <button className="btn-secondary text-xs" onClick={()=>setShowRange(v=>!v)}>📅 Exportar por rango</button>
           </div>
         </div>
@@ -1898,12 +1918,12 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false,esp
             <label className="label">Especialidades (vacío = todas)</label>
             <div className="flex flex-wrap gap-2">
               {espListRange.map(e=>(
-                <button key={e.id} onClick={()=>setRangeEsps(prev=>prev.includes(e.id)?prev.filter(x=>x!==e.id):[...prev,e.id])}
+                <button key={e.id} disabled={!!espInicial} onClick={()=>setRangeEsps(prev=>prev.includes(e.id)?prev.filter(x=>x!==e.id):[...prev,e.id])}
                   className={`text-xs px-2 py-1 rounded border transition-colors ${rangeEsps.includes(e.id)?'bg-[#003b7a] text-white border-[#003b7a]':'border-slate-300 text-slate-600 hover:border-[#003b7a]'}`}>
                   {e.especialidad_es}
                 </button>
               ))}
-              {rangeEsps.length>0&&<button className="text-xs text-slate-500 underline" onClick={()=>setRangeEsps([])}>Limpiar</button>}
+              {rangeEsps.length>0&&!espInicial&&<button className="text-xs text-slate-500 underline" onClick={()=>setRangeEsps([])}>Limpiar</button>}
             </div>
           </div>
           <div className="flex gap-2 flex-wrap">
@@ -1918,7 +1938,7 @@ function PlaneacionModule({user,catalogs,maquinaria,showToast,readOnly=false,esp
       {!readOnly&&!consolidado&&<h3 className="text-xs font-bold uppercase tracking-wide text-suave pt-1">Mi planeación</h3>}
       {!readOnly&&!consolidado&&actividades.map((a,idx)=>(
         <ActCard key={a.uid} index={idx} act={a} catalogs={catalogs} maquinaria={maquinaria}
-          blockedMap={blockedMap} readOnly={isRO} documentosLiderYPersonal={documentosLiderYPersonal}
+          blockedMap={blockedMap} readOnly={isRO} documentosLiderYPersonal={documentosLiderYPersonal} espFija={!!espInicial}
           otherUsedPersonalIds={actividades.filter(x=>x.uid!==a.uid).flatMap(x=>x.personal.map(p=>p.personal_id))}
           onChange={p=>setActividades(arr=>arr.map(x=>x.uid===a.uid?{...x,...p}:x))}
           onRemove={()=>setActividades(arr=>arr.length<=1?arr:arr.filter(x=>x.uid!==a.uid))}/>
@@ -2040,10 +2060,10 @@ function PlaneacionesDelDia({fecha,espId,user,catalogs,todos=false}:{fecha:strin
   );
 }
 
-function ActCard({index,act,catalogs,maquinaria,blockedMap,readOnly,otherUsedPersonalIds,documentosLiderYPersonal,onChange,onRemove}:{
+function ActCard({index,act,catalogs,maquinaria,blockedMap,readOnly,otherUsedPersonalIds,documentosLiderYPersonal,onChange,onRemove,espFija=false}:{
   index:number; act:ActForm; catalogs:Catalogs|null; maquinaria:Maq[];
   blockedMap:Record<string,string>; readOnly:boolean; otherUsedPersonalIds:string[];
-  documentosLiderYPersonal:Set<string>;
+  documentosLiderYPersonal:Set<string>; espFija?:boolean;
   onChange:(p:Partial<ActForm>)=>void; onRemove:()=>void;
 }){
   const[search,setSearch]=useState('');
@@ -2091,7 +2111,7 @@ function ActCard({index,act,catalogs,maquinaria,blockedMap,readOnly,otherUsedPer
         <div className="flex-1 p-4 space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div><label className="label">Especialidad</label>
-              <select className="select" disabled={readOnly} value={act.especialidad_id} onChange={e=>onChange({especialidad_id:e.target.value,actividad_id:''})}>
+              <select className="select" disabled={readOnly||espFija} value={act.especialidad_id} onChange={e=>onChange({especialidad_id:e.target.value,actividad_id:''})}>
                 <option value="">— Seleccionar —</option>
                 {esps.map(e=><option key={e.id} value={e.id}>{e.especialidad_es}</option>)}
               </select>
@@ -2295,13 +2315,13 @@ function imprimirAsistenciaDia(win:Window, rep:ReporteAsistDia, fecha:string, re
   const totVals=cargos.keys.map(k=>rep.totalesPorCargo[k]||0);
   const logo=`${window.location.origin}/icons/icon-192.png`;
   const html=`<!DOCTYPE html><html lang=es><head><meta charset=UTF-8><title>Distribución diaria del personal ${fecha}</title><style>${css}</style></head><body>
-    <div class=band><img src="${logo}" alt="" onerror="this.style.display='none'"><div><h1>Distribución diaria del personal <span class=zh>每日人员分布报告</span></h1><p>${esc(fechaLargaTxt)} · Todas las especialidades</p></div></div>
+    <div class=band><img src="${logo}" alt="" onerror="this.style.display='none'"><div><h1>Distribución diaria del personal <span class=zh>每日人员分布报告</span></h1><p>${esc(fechaLargaTxt)} · ${esc(rep.alcance)}</p></div></div>
     <div class=wrap>
       <div class=kpis>
         <div class=kpi><b>${rep.asistieron+rep.noAsistieron}</b><span>Personal reportado hoy</span></div>
         <div class=kpi><b class=v>${rep.asistieron}</b><span>Asistieron (cada persona una vez)</span></div>
         <div class=kpi><b class=r>${rep.noAsistieron}</b><span>No asistieron</span></div>
-        <div class=kpi><b class=n>${rep.sinRegistrar}</b><span>Sin registrar (de ${rep.personalCatalogo} en el proyecto)</span></div>
+        ${rep.porEspecialidad?`<div class=kpi><b>${esc(rep.alcance)}</b><span>Especialidad</span></div>`:`<div class=kpi><b class=n>${rep.sinRegistrar}</b><span>Sin registrar (de ${rep.personalCatalogo} en el proyecto)</span></div>`}
       </div>
       <table class=mt><thead><tr><th>LIDER<span class=zh>负责人</span></th><th>ESPECIALIDAD<span class=zh>专业</span></th><th>ACTIVIDAD<span class=zh>工作内容</span></th><th>UBICACIÓN<span class=zh>位置</span></th><th>SUPERVISOR<span class=zh>主管</span></th>${headCols}<th>Total<span class=zh>总计</span></th></tr></thead>
       <tbody>${filasHtml||`<tr><td colspan="${6+cargos.keys.length}">Sin actividades en el catálogo</td></tr>`}
@@ -2473,8 +2493,8 @@ function PersonaAsistRow({persona,actsDelDia,catalogs,onChange,onReasignar}:{
   );
 }
 
-function AsistenciaModule({user,catalogs,showToast,setView,espInicial=''}:{
-  user:Profile; catalogs:Catalogs|null; showToast:(k:'ok'|'err'|'info',m:string)=>void; setView:(v:AppView)=>void; espInicial?:string;
+function AsistenciaModule({user,catalogs,showToast,setView,espInicial='',bloquearEsp=false}:{
+  user:Profile; catalogs:Catalogs|null; showToast:(k:'ok'|'err'|'info',m:string)=>void; setView:(v:AppView)=>void; espInicial?:string; bloquearEsp?:boolean;
 }){
   const[fecha,setFecha]=useState(today());
   // Especialidad a reportar: por defecto la propia del usuario, pero cualquiera puede cambiarla
@@ -2686,7 +2706,7 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial=''}:{
     setExporting(true);
     try{
       const d=await fetchAsistenciaDia(); if(!d) return;
-      const rep=buildReporteAsistDia(d.actsArr,d.asistArr,d.personalMap,catalogs);
+      const rep=buildReporteAsistDia(d.actsArr,d.asistArr,d.personalMap,catalogs,espId);
       const wb=new ExcelJS.Workbook();
       buildAsistenciaDiariaSheet(wb,'Asistencia',rep,fecha,residente,coordinador);
       await descargarWorkbook(wb,`Reporte_personal_diario_${fecha}.xlsx`);
@@ -2706,7 +2726,7 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial=''}:{
     try{
       const d=await fetchAsistenciaDia();
       if(!d){ win.close(); return; }
-      const rep=buildReporteAsistDia(d.actsArr,d.asistArr,d.personalMap,catalogs);
+      const rep=buildReporteAsistDia(d.actsArr,d.asistArr,d.personalMap,catalogs,espId);
       imprimirAsistenciaDia(win,rep,fecha,residente,coordinador);
     } catch(e:unknown){ showToast('err',(e as Error)?.message||'Error'); win.close(); }
     finally{ setExporting(false); }
@@ -2720,7 +2740,7 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial=''}:{
         <div className="flex-1 min-w-[160px]"><label className="label">Fecha</label><input type="date" className="input" value={fecha} onChange={e=>setFecha(e.target.value)}/></div>
         <div className="flex-1 min-w-[180px]">
           <label className="label">Especialidad a reportar</label>
-          <select className="select" value={espId} onChange={e=>setEspId(e.target.value)}>
+          <select className="select" value={espId} disabled={bloquearEsp} onChange={e=>setEspId(e.target.value)}>
             <option value="">Todas las especialidades</option>
             {espList.map(e=><option key={e.id} value={e.id}>{e.especialidad_es}</option>)}
           </select>
@@ -2769,9 +2789,9 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial=''}:{
 }
 
 // ── REPORTE DIARIO ────────────────────────────────────────────────
-function ReporteModule({user,catalogs,maquinaria,configActs,showToast,setView,espInicial=''}:{
+function ReporteModule({user,catalogs,maquinaria,configActs,showToast,setView,espInicial='',bloquearEsp=false}:{
   user:Profile; catalogs:Catalogs|null; maquinaria:Maq[];
-  configActs:ConfigAct[]; showToast:(k:'ok'|'err'|'info',m:string)=>void; setView:(v:AppView)=>void; espInicial?:string;
+  configActs:ConfigAct[]; showToast:(k:'ok'|'err'|'info',m:string)=>void; setView:(v:AppView)=>void; espInicial?:string; bloquearEsp?:boolean;
 }){
   const[step,setStep]=useState(1);
   const[fecha,setFecha]=useState(today());
@@ -3170,7 +3190,7 @@ function ReporteModule({user,catalogs,maquinaria,configActs,showToast,setView,es
         <p className="text-sm text-slate-600">Para reportar un día anterior necesitas autorización del líder o admin.</p>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-left max-w-md mx-auto">
           <div><label className="label">Fecha anterior</label><input type="date" className="input" value={fecha} onChange={e=>setFecha(e.target.value)} max={new Date(Date.now()-86400000).toISOString().split('T')[0]}/></div>
-          <div><label className="label">Especialidad</label><select className="select" value={espId} onChange={e=>setEspId(e.target.value)}><option value="">— Seleccionar —</option>{catalogs&&uniqueEsp(catalogs.especialidades_actividades).map(e=><option key={e.id} value={e.id}>{e.especialidad_es}</option>)}</select></div>
+          <div><label className="label">Especialidad</label><select className="select" value={espId} disabled={bloquearEsp} onChange={e=>setEspId(e.target.value)}><option value="">— Seleccionar —</option>{catalogs&&uniqueEsp(catalogs.especialidades_actividades).map(e=><option key={e.id} value={e.id}>{e.especialidad_es}</option>)}</select></div>
         </div>
         <p className="text-xs text-slate-400">Ve a <strong>Solicitudes</strong> para pedir autorización.</p>
       </div>
@@ -3207,7 +3227,7 @@ function ReporteModule({user,catalogs,maquinaria,configActs,showToast,setView,es
           <h3 className="font-bold text-[#003b7a]">Paso 1 — Encabezado</h3>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div><label className="label">Fecha</label><input type="date" className="input" value={fecha} onChange={e=>setFecha(e.target.value)}/></div>
-            <div><label className="label">Especialidad</label><select className="select" value={espId} onChange={e=>setEspId(e.target.value)}><option value="">— Seleccionar —</option>{catalogs&&uniqueEsp(catalogs.especialidades_actividades.filter(e=>e.activo!==false)).map(e=><option key={e.id} value={e.id}>{e.especialidad_es}</option>)}</select></div>
+            <div><label className="label">Especialidad</label><select className="select" value={espId} disabled={bloquearEsp} onChange={e=>setEspId(e.target.value)}><option value="">— Seleccionar —</option>{catalogs&&uniqueEsp(catalogs.especialidades_actividades.filter(e=>e.activo!==false)).map(e=><option key={e.id} value={e.id}>{e.especialidad_es}</option>)}</select></div>
             <div><label className="label">Horas de jornada</label><input type="number" className="input" min={1} max={24} value={jornadaHrs} onChange={e=>setJornadaHrs(parseFloat(e.target.value)||9)}/></div>
           </div>
           <button className="btn-primary" onClick={()=>{if(!fecha||!espId){showToast('err','Completa fecha y especialidad');return;}setStep(2);}}>Siguiente →</button>
@@ -3972,6 +3992,18 @@ function SolicitudesModule({user,catalogs,showToast}:{user:Profile;catalogs:Cata
 }
 
 // ── DASHBOARD MEJORADO ────────────────────────────────────────────
+// Todos los ids de fila de las especialidades indicadas (en el catálogo, cada actividad es una fila que
+// repite el nombre de su especialidad; las tablas guardan el id de cualquiera de esas filas).
+function idsMismaEspecialidad(catalogs:Catalogs|null, ids:string[]):string[]{
+  if(!catalogs||!ids.length) return [];
+  const nombres=new Set(catalogs.especialidades_actividades.filter(e=>ids.includes(e.id)).map(e=>normKey(e.especialidad_es||'')));
+  return catalogs.especialidades_actividades.filter(e=>nombres.has(normKey(e.especialidad_es||''))).map(e=>e.id);
+}
+function FiltroEspFijo({catalogs,espId}:{catalogs:Catalogs|null;espId:string}){
+  const n=catalogs?.especialidades_actividades.find(e=>e.id===espId)?.especialidad_es||'';
+  return <div><label className="label">Especialidad</label><div className="input flex items-center gap-2 bg-fondo font-semibold"><IconoEsp nombre={n} size={26}/>{n}</div></div>;
+}
+
 // Id de la especialidad elegida, expresado como lo usan los filtros de Dashboard e Informes (uno por nombre).
 function filtroEspInicial(catalogs:Catalogs|null,espId:string):string[]{
   if(!catalogs||!espId) return [];
@@ -3980,7 +4012,7 @@ function filtroEspInicial(catalogs:Catalogs|null,espId:string):string[]{
   return rep?[rep.id]:[];
 }
 
-function DashboardModule({catalogs,configActs,showToast,espInicial=''}:{catalogs:Catalogs|null;configActs:ConfigAct[];showToast:(k:'ok'|'err'|'info',m:string)=>void;espInicial?:string}){
+function DashboardModule({catalogs,configActs,showToast,espInicial='',bloquearEsp=false}:{catalogs:Catalogs|null;configActs:ConfigAct[];showToast:(k:'ok'|'err'|'info',m:string)=>void;espInicial?:string;bloquearEsp?:boolean}){
   const[fechaIni,setFechaIni]=useState(new Date(Date.now()-7*86400000).toISOString().split('T')[0]);
   const[fechaFin,setFechaFin]=useState(today());
   const[espIds,setEspIds]=useState<string[]>(()=>filtroEspInicial(catalogs,espInicial));
@@ -4131,7 +4163,7 @@ function DashboardModule({catalogs,configActs,showToast,espInicial=''}:{catalogs
           <button className="btn-primary" onClick={load} disabled={loading}>{loading?'Cargando…':'Actualizar'}</button>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <MultiSelectDropdown label="Especialidades" options={espList} selected={espIds} onChange={v=>{setEspIds(v);setActIds([]);}} renderRow={e=><span>{e.especialidad_es}</span>} placeholder="Todas las especialidades"/>
+          {bloquearEsp?<FiltroEspFijo catalogs={catalogs} espId={espIds[0]||espInicial}/>:<MultiSelectDropdown label="Especialidades" options={espList} selected={espIds} onChange={v=>{setEspIds(v);setActIds([]);}} renderRow={e=><span>{e.especialidad_es}</span>} placeholder="Todas las especialidades"/>}
           <MultiSelectDropdown label="Actividades" options={actList} selected={actIds} onChange={setActIds} renderRow={a=><span className="grid grid-cols-2 gap-2"><span className="text-xs text-slate-400 truncate">{a.especialidad_es}</span><span className="font-medium truncate">{a.actividad_es}</span></span>} placeholder="Todas las actividades"/>
         </div>
         <div className="flex items-center gap-4 flex-wrap">
@@ -4524,8 +4556,8 @@ function ActivityChart({c,catalogs,rowsRango,rowsCompleto,onNecesitoCompleto}:{
 }
 
 // ── INFORMES ──────────────────────────────────────────────────────
-function InformesModule({user,catalogs,configActs,maquinaria,showToast,espInicial=''}:{
-  user:Profile; catalogs:Catalogs|null; configActs:ConfigAct[]; maquinaria:Maq[]; espInicial?:string;
+function InformesModule({user,catalogs,configActs,maquinaria,showToast,espInicial='',bloquearEsp=false}:{
+  user:Profile; catalogs:Catalogs|null; configActs:ConfigAct[]; maquinaria:Maq[]; espInicial?:string; bloquearEsp?:boolean;
   showToast:(k:'ok'|'err'|'info',m:string)=>void;
 }){
   const[fechaIni,setFechaIni]=useState(new Date(Date.now()-7*86400000).toISOString().split('T')[0]);
@@ -4903,7 +4935,7 @@ function InformesModule({user,catalogs,configActs,maquinaria,showToast,espInicia
           <button className="btn-primary" onClick={fetchData} disabled={loading}>{loading?'Cargando…':'Consultar'}</button>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <MultiSelectDropdown label="Especialidades" options={espList} selected={espIds} onChange={setEspIds} renderRow={e=><span>{e.especialidad_es}</span>} placeholder="Todas las especialidades"/>
+          {bloquearEsp?<FiltroEspFijo catalogs={catalogs} espId={espIds[0]||espInicial}/>:<MultiSelectDropdown label="Especialidades" options={espList} selected={espIds} onChange={setEspIds} renderRow={e=><span>{e.especialidad_es}</span>} placeholder="Todas las especialidades"/>}
           <MultiSelectDropdown label="Áreas" options={catalogs?.areas||[]} selected={areaIds} onChange={setAreaIds} renderRow={a=><span>{a.area_es}</span>} placeholder="Todas las áreas"/>
           <MultiSelectDropdown label="Actividades" options={actList} selected={actIds} onChange={setActIds} renderRow={a=><span className="grid grid-cols-2 gap-2"><span className="text-xs text-slate-400 truncate">{a.especialidad_es}</span><span className="font-medium truncate">{a.actividad_es}</span></span>} placeholder="Todas las actividades"/>
         </div>
