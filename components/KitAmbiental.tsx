@@ -77,12 +77,12 @@ export function GrillaModulos({items}:{items:ModuloItem[]}){
   );
 }
 
-function Badge({tono,children}:{tono:'rojo'|'sol'|'verde'|'azul'|'gris';children:ReactNode}){
+export function Badge({tono,children}:{tono:'rojo'|'sol'|'verde'|'azul'|'gris';children:ReactNode}){
   const c={rojo:'bg-alerta-claro text-alerta',sol:'bg-sol-claro text-sol-osc',verde:'bg-verde-claro text-verde',azul:'bg-marca-claro text-marca',gris:'bg-[#eef0f4] text-suave'}[tono];
   return <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap ${c}`}>{children}</span>;
 }
 
-function Encabezado({titulo,sub,onVolver,textoVolver,derecha}:{titulo:string;sub?:string;onVolver?:()=>void;textoVolver?:string;derecha?:ReactNode}){
+export function Encabezado({titulo,sub,onVolver,textoVolver,derecha}:{titulo:string;sub?:string;onVolver?:()=>void;textoVolver?:string;derecha?:ReactNode}){
   return(
     <div className="space-y-2">
       {onVolver&&<button onClick={onVolver} className="inline-flex items-center gap-1 text-[13px] font-medium text-suave hover:text-marca"><Icono nombre="atras" className="w-4 h-4"/>{textoVolver||'Volver'}</button>}
@@ -94,7 +94,7 @@ function Encabezado({titulo,sub,onVolver,textoVolver,derecha}:{titulo:string;sub
   );
 }
 
-function Modal({titulo,onCerrar,children}:{titulo:string;onCerrar:()=>void;children:ReactNode}){
+export function Modal({titulo,onCerrar,children}:{titulo:string;onCerrar:()=>void;children:ReactNode}){
   return(
     <div className="fixed inset-0 z-[70] bg-tinta/50 flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={onCerrar}>
       <div role="dialog" aria-modal="true" aria-label={titulo} className="bg-white w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl p-5 max-h-[90vh] overflow-y-auto" onClick={e=>e.stopPropagation()}>

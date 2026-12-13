@@ -6,12 +6,14 @@ import { supabase, type Profile, type UserRole } from '@/lib/supabase';
 import { Icono } from '@/components/Icono';
 import { KitAmbientalModule, GrillaModulos, KitDefs, codigoDeQR } from '@/components/KitAmbiental';
 import { limpiarCopias } from '@/lib/kit/cola';
+import { ZodmeModule } from '@/components/Zodme';
+import { limpiarCopiasZodme } from '@/lib/zodme/cola';
 import { ResponsiveContainer, RadialBarChart, RadialBar, PolarAngleAxis, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, BarChart, Bar, PieChart, Pie, Cell, Legend, ComposedChart, ReferenceLine } from 'recharts';
 import * as XLSX from 'xlsx';
 import ExcelJS from 'exceljs';
 
 // ── TIPOS ─────────────────────────────────────────────────────────
-type AppView = 'home'|'especialidad'|'configuracion'|'direccion'|'insp'|'kit'|'planear'|'asistencia'|'reporte'|'aprobacion'|'solicitudes'|'dashboard'|'informes'|'catalogos'|'maquinaria'|'config_act'|'usuarios';
+type AppView = 'home'|'especialidad'|'configuracion'|'direccion'|'insp'|'kit'|'registros'|'zodme'|'planear'|'asistencia'|'reporte'|'aprobacion'|'solicitudes'|'dashboard'|'informes'|'catalogos'|'maquinaria'|'config_act'|'usuarios';
 
 interface EspAct  { id:string; especialidad_es:string; especialidad_en:string; actividad_es:string; actividad_en:string; activo?:boolean; }
 interface Area     { id:string; area_es:string; area_en:string; activo?:boolean; }
@@ -745,7 +747,7 @@ export default function App() {
   async function handleLogout(){
     await supabase.auth.signOut();
     try{ localStorage.removeItem(CLAVE_PERFIL); localStorage.removeItem(CLAVE_CATALOGOS); }catch{}
-    limpiarCopias();
+    limpiarCopias(); limpiarCopiasZodme();
     setProfile(null); setCatalogs(null); setView('home');
   }
 
@@ -781,6 +783,8 @@ export default function App() {
         {view==='home'       &&<HomeScreen user={u} setView={cambiarVista} notifs={notifs} catalogs={catalogs} onEntrarEsp={setEspActiva}/>}
         {view==='especialidad'&&<EspecialidadHub user={u} catalogs={catalogs} espId={espActiva} setView={cambiarVista} showToast={showToast}/>}
         {view==='insp'&&<InspeccionesHub setView={cambiarVista}/>}
+        {view==='registros'&&<RegistrosHub setView={cambiarVista}/>}
+        {view==='zodme'&&<ZodmeModule key={espActiva===TODAS?'dir':'amb'} user={u} areas={catalogs?.areas||[]} showToast={showToast} inicial={espActiva===TODAS?'reportes':'dia'}/>}
         {view==='kit'&&<KitAmbientalModule key={espActiva===TODAS?'dir':'amb'} user={u} areas={catalogs?.areas||[]} showToast={showToast}
           inicial={espActiva===TODAS&&!kitQR?'resultados':'lista'} kitInicial={kitQR} onKitInicialUsado={()=>setKitQR('')}/>}
         {view==='planear'    &&canPlanear&&<PlaneacionModule key={espActiva} user={u} catalogs={catalogs} maquinaria={maquinaria} showToast={showToast} readOnly={u.rol==='cliente'} espInicial={espActiva===TODAS?'':espActiva} consolidado={espActiva===TODAS}/>}
@@ -1129,7 +1133,7 @@ function HomeScreen({user,setView,notifs,catalogs,onEntrarEsp}:{
 
 // ── BARRA DE RUTA ─────────────────────────────────────────────────
 // Muestra dónde está el usuario (Forestal · Planeación, Dirección · Informes…) y cómo volver.
-const NOMBRE_VISTA:Partial<Record<AppView,string>>={insp:'Inspecciones',kit:'Inspección Kit Ambiental',planear:'Planeación',asistencia:'Asistencia',reporte:'Reporte del día',dashboard:'Dashboard',informes:'Informes',
+const NOMBRE_VISTA:Partial<Record<AppView,string>>={insp:'Inspecciones',kit:'Inspección Kit Ambiental',registros:'Registros',zodme:'Control ZODME',planear:'Planeación',asistencia:'Asistencia',reporte:'Reporte del día',dashboard:'Dashboard',informes:'Informes',
   aprobacion:'Aprobar',solicitudes:'Solicitudes',maquinaria:'Maquinaria',config_act:'Configurar actividades',catalogos:'Catálogos',usuarios:'Usuarios'};
 function RutaActual({view,espActiva,catalogs,setView}:{view:AppView;espActiva:string;catalogs:Catalogs|null;setView:(v:AppView)=>void}){
   const nombre=NOMBRE_VISTA[view]; if(!nombre) return null;
@@ -1137,6 +1141,7 @@ function RutaActual({view,espActiva,catalogs,setView}:{view:AppView;espActiva:st
   let padre:{texto:string;vista:AppView}|null=null;
   if(deConfig) padre={texto:'Configuración',vista:'configuracion'};
   else if(view==='kit'&&espActiva!==TODAS) padre={texto:'Inspecciones',vista:'insp'};
+  else if(view==='zodme'&&espActiva!==TODAS) padre={texto:'Registros',vista:'registros'};
   else if(espActiva===TODAS) padre={texto:'Dirección',vista:'direccion'};
   else if(espActiva){ const e=catalogs?.especialidades_actividades.find(x=>x.id===espActiva); if(e) padre={texto:e.especialidad_es,vista:'especialidad'}; }
   else if(view==='aprobacion') padre={texto:'Configuración',vista:'configuracion'};
@@ -1186,7 +1191,8 @@ function DireccionHub({user,setView}:{user:Profile;setView:(v:AppView)=>void}){
     {key:'informes',label:'Informes',icono:'reporte',ayuda:'Excel y PDF del proyecto por rango de fechas'},
     {key:'dashboard',label:'Dashboard',icono:'avance',ayuda:'Avance, metas, asistencia, maquinaria e incidentes'},
     {key:'kit',label:'Inspección Kit Ambiental',icono:'check',ayuda:'Resumen o detalle de los kits, inspecciones y hallazgos'},
-  ] as {key:AppView;label:string;icono:string;ayuda:string}[]).filter(t=>t.key==='kit'||ok.has(t.key));
+    {key:'zodme',label:'Control ZODME',icono:'maquina',ayuda:'Viajes y volúmenes por rango de fechas, Excel y PDF del F-AM-502-12'},
+  ] as {key:AppView;label:string;icono:string;ayuda:string}[]).filter(t=>t.key==='kit'||t.key==='zodme'||ok.has(t.key));
   return <MenuFunciones titulo="Dirección" subtitulo="Todo el proyecto, todas las especialidades" icono="avance" oscuro items={items} setView={setView}/>;
 }
 
@@ -1219,7 +1225,7 @@ function AmbientalHub({user,nombre,setView,showToast}:{user:Profile;nombre:strin
       </section>
       <GrillaModulos items={[...items,
         {key:'insp',label:'Inspecciones',icono:'inspecciones',nuevo:true,onClick:()=>setView('insp')},
-        {key:'registros',label:'Registros',icono:'registros',nuevo:true,sub:'Próximamente',onClick:()=>showToast('info','Registros llega en la siguiente etapa: los formatos de registro se agregan uno a uno.')},
+        {key:'registros',label:'Registros',icono:'registros',nuevo:true,onClick:()=>setView('registros')},
       ]}/>
     </div>
   );
@@ -1231,6 +1237,15 @@ function InspeccionesHub({setView}:{setView:(v:AppView)=>void}){
       <KitDefs/>
       <section><h1 className="text-2xl font-bold tracking-tight">Inspecciones</h1><p className="text-[13px] text-suave">Ambiental · los formatos se agregan uno a uno</p></section>
       <GrillaModulos items={[{key:'kit',label:'Inspección Kit Ambiental',sub:'F-AM-517-12',icono:'kit',nuevo:true,onClick:()=>setView('kit')}]}/>
+    </div>
+  );
+}
+
+function RegistrosHub({setView}:{setView:(v:AppView)=>void}){
+  return(
+    <div className="space-y-6 max-w-4xl mx-auto">
+      <section><h1 className="text-2xl font-bold tracking-tight">Registros</h1><p className="text-[13px] text-suave">Ambiental · los formatos se agregan uno a uno</p></section>
+      <GrillaModulos items={[{key:'zodme',label:'Control ZODME',sub:'F-AM-502-12',icono:'zodme',nuevo:true,onClick:()=>setView('zodme')}]}/>
     </div>
   );
 }

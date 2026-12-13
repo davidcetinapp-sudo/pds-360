@@ -10,8 +10,8 @@
 // por eso la app mostraba datos viejos tras guardar y los datos de un usuario quedaban en el
 // teléfono después de cerrar sesión. Al activarse, esta versión borra esas cachés antiguas.
 
-const CACHE_NAME = 'pds360-v5';
-const STATIC_URLS = ['/icons/icon-192.png', '/icons/icon-512.png', '/manifest.json', '/formatos/F-AM-517-12.xlsx', '/formatos/logo-powerchina.jpeg'];
+const CACHE_NAME = 'pds360-v6';
+const STATIC_URLS = ['/icons/icon-192.png', '/icons/icon-512.png', '/manifest.json', '/formatos/F-AM-517-12.xlsx', '/formatos/F-AM-502-12.xlsx', '/formatos/logo-powerchina.jpeg'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(
