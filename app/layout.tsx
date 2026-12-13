@@ -41,11 +41,15 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body className="bg-fondo text-tinta antialiased">
         {children}
         <Script id="sw-reg" strategy="afterInteractive">{`
+          // Registra el service worker (permite abrir la app sin señal). Este script corre después de
+          // cargar la página, así que el evento "load" casi siempre ya pasó: se registra de una vez.
           if ('serviceWorker' in navigator) {
-            window.addEventListener('load', function() {
+            var registrarSW = function() {
               navigator.serviceWorker.register('/sw.js')
                 .catch(function(e) { console.warn('SW:', e); });
-            });
+            };
+            if (document.readyState === 'complete') registrarSW();
+            else window.addEventListener('load', registrarSW);
           }
         `}</Script>
       </body>
