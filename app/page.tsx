@@ -5,9 +5,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { supabase, type Profile, type UserRole } from '@/lib/supabase';
 import { Icono } from '@/components/Icono';
 import { KitAmbientalModule, GrillaModulos, KitDefs, codigoDeQR } from '@/components/KitAmbiental';
-import { limpiarCopias } from '@/lib/kit/cola';
+import { limpiarCopias, enviarCola as enviarColaKit, pendientesDe as pendientesKit } from '@/lib/kit/cola';
 import { ZodmeModule } from '@/components/Zodme';
-import { limpiarCopiasZodme } from '@/lib/zodme/cola';
+import { limpiarCopiasZodme, enviarCola as enviarColaZodme, pendientesDe as pendientesZodme } from '@/lib/zodme/cola';
 import { ResponsiveContainer, RadialBarChart, RadialBar, PolarAngleAxis, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, BarChart, Bar, PieChart, Pie, Cell, Legend, ComposedChart, ReferenceLine } from 'recharts';
 import * as XLSX from 'xlsx';
 import ExcelJS from 'exceljs';
@@ -744,7 +744,49 @@ export default function App() {
     setNotifs([]);
   }
 
+  // ── Registros guardados sin señal (ZODME e inspecciones de kit) ─────────
+  // Se envían solos desde cualquier pantalla: al abrir la app, al volver la señal, al volver a la app y cada minuto.
+  const[pendTel,setPendTel]=useState(0);
+  const vistaRef=useRef(view);
+  useEffect(()=>{
+    vistaRef.current=view; if(!profile) return;
+    const t=setTimeout(()=>setPendTel(pendientesZodme(profile.id)+pendientesKit(profile.id)),0);   // al cambiar de pantalla
+    return()=>clearTimeout(t);
+  },[view,profile]);
+  const enviarPendientes=useCallback(async(avisar=false)=>{
+    const uid=profile?.id; if(!uid) return 0;
+    if(!pendientesZodme(uid)&&!pendientesKit(uid)){ setPendTel(0); return 0; }
+    const[z,k]=await Promise.all([enviarColaZodme(),enviarColaKit()]);
+    const quedan=z.pendientes+k.pendientes; setPendTel(quedan);
+    // Dentro de los módulos ZODME y Kit el aviso lo da el propio módulo.
+    if(vistaRef.current!=='zodme'&&vistaRef.current!=='kit'){
+      const partes=[z.enviados?`${z.enviados} ${z.enviados===1?'registro del ZODME':'registros del ZODME'}`:'',k.enviadas?`${k.enviadas} ${k.enviadas===1?'inspección de kit':'inspecciones de kit'}`:''].filter(Boolean);
+      if(z.error||k.error) showToast('err',`Un registro guardado en el teléfono no se pudo enviar: ${z.error||k.error}`);
+      else if(partes.length) showToast('ok',`Ya hay señal: se enviaron ${partes.join(' y ')} guardados en el teléfono`);
+      else if(avisar&&quedan) showToast('info','Sigue sin señal. Se enviarán solos al volver la conexión.');
+    }
+    return quedan;
+  },[profile?.id,showToast]);
+  useEffect(()=>{
+    if(!profile) return;
+    // Pide al teléfono no borrar los datos guardados de la app (los registros sin enviar viven ahí).
+    try{ void navigator.storage?.persist?.(); }catch{}
+    const t0=setTimeout(()=>{ void enviarPendientes(); },1500);
+    const alVolver=()=>{ void enviarPendientes(); };
+    const alMostrar=()=>{ if(document.visibilityState==='visible') void enviarPendientes(); };
+    window.addEventListener('online',alVolver);
+    document.addEventListener('visibilitychange',alMostrar);
+    const t=setInterval(alVolver,60000);
+    return()=>{ clearTimeout(t0); clearInterval(t); window.removeEventListener('online',alVolver); document.removeEventListener('visibilitychange',alMostrar); };
+  },[profile,enviarPendientes]);
+
   async function handleLogout(){
+    // No cerrar sesión con registros sin enviar sin avisar: quedan en el teléfono y se envían
+    // cuando este mismo usuario vuelva a entrar (nunca a nombre de otro).
+    if(profile&&(pendientesZodme(profile.id)||pendientesKit(profile.id))){
+      const quedan=await enviarPendientes();
+      if(quedan&&!window.confirm(`Hay ${quedan} ${quedan===1?'registro guardado':'registros guardados'} en este teléfono que aún no se ${quedan===1?'ha':'han'} enviado porque no hay señal.\n\nNo se pierden: se enviarán cuando vuelvas a entrar con tu usuario y haya señal.\n\n¿Cerrar sesión de todas formas?`)) return;
+    }
     await supabase.auth.signOut();
     try{ localStorage.removeItem(CLAVE_PERFIL); localStorage.removeItem(CLAVE_CATALOGOS); }catch{}
     limpiarCopias(); limpiarCopiasZodme();
@@ -780,6 +822,9 @@ export default function App() {
       <Header user={u} onLogout={handleLogout} setView={cambiarVista} currentView={view} notifs={notifs} onReadNotifs={marcarLeidas}/>
       <main className="flex-1 p-3 sm:p-5 pb-28 md:pb-5 max-w-7xl mx-auto w-full">
         <RutaActual view={view} espActiva={espActiva} catalogs={catalogs} setView={cambiarVista}/>
+        {pendTel>0&&view!=='zodme'&&view!=='kit'&&<div className="mb-3 rounded-xl bg-sol-claro border border-[#f2d675] text-sol-osc px-4 py-2.5 text-sm flex items-center justify-between gap-3">
+          <span><b>{pendTel} {pendTel===1?'registro guardado':'registros guardados'} en el teléfono, sin enviar.</b> Se envían solos cuando haya señal.</span>
+          <button className="btn-secondary !min-h-[36px] text-xs shrink-0" onClick={()=>{ void enviarPendientes(true); }}>Enviar ahora</button></div>}
         {view==='home'       &&<HomeScreen user={u} setView={cambiarVista} notifs={notifs} catalogs={catalogs} onEntrarEsp={setEspActiva}/>}
         {view==='especialidad'&&<EspecialidadHub user={u} catalogs={catalogs} espId={espActiva} setView={cambiarVista} showToast={showToast}/>}
         {view==='insp'&&<InspeccionesHub setView={cambiarVista}/>}

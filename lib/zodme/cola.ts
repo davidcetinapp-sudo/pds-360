@@ -23,16 +23,49 @@ export function esErrorDeRed(e:unknown){
   return /Failed to fetch|NetworkError|Load failed|network|ERR_INTERNET_DISCONNECTED|fetch failed/i.test(m)||(typeof navigator!=='undefined'&&!navigator.onLine);
 }
 
-/** Envía los pendientes uno a uno. Se detiene si no hay señal. */
-export async function enviarCola():Promise<{enviados:number;pendientes:number;error?:string}>{
-  let enviados=0; let error:string|undefined;
-  for(const m of leerCola()){
-    const{error:e}=await supabase.from('zodme_movimientos').insert(fila(m));
-    if(!e||e.code==='23505'){ quitarDeCola(m.id); enviados++; continue; }
-    if(esErrorDeRed(e)) break;
-    error=e.message; break;
+/** Pendientes que puede enviar este usuario (los de otro usuario esperan a que vuelva a entrar). */
+export function pendientesDe(uid?:string|null){ return leerCola().filter(m=>!uid||!m.usuario_id||m.usuario_id===uid).length; }
+
+let enviando:Promise<{enviados:number;pendientes:number;error?:string}>|null=null;
+/**
+ * Envía los pendientes uno a uno; se detiene si no hay señal. Se puede llamar desde cualquier
+ * pantalla (la app lo hace al abrir, al volver la señal y cada minuto): las llamadas simultáneas
+ * comparten el mismo envío. Cada registro sale con el usuario que lo hizo.
+ */
+export function enviarCola(){
+  if(enviando) return enviando;
+  enviando=(async()=>{
+    const{data:{session}}=await supabase.auth.getSession();
+    const uid=session?.user?.id;
+    if(!uid) return {enviados:0,pendientes:leerCola().length};
+    let enviados=0; let error:string|undefined; const ok:MovZodme[]=[];
+    for(const m of leerCola()){
+      if(m.usuario_id&&m.usuario_id!==uid) continue;
+      const{error:e}=await supabase.from('zodme_movimientos').insert(fila(m));
+      if(!e||e.code==='23505'){ quitarDeCola(m.id); enviados++; ok.push(m); continue; }
+      if(esErrorDeRed(e)) break;
+      error=e.message; break;
+    }
+    if(ok.length) await agregarPlacasNuevas(ok);
+    return {enviados,pendientes:pendientesDe(uid),error};
+  })().catch(e=>({enviados:0,pendientes:leerCola().length,error:esErrorDeRed(e)?undefined:String((e as Error)?.message||e)}))
+     .finally(()=>{ enviando=null; });
+  return enviando;
+}
+
+/** Placas registradas sin señal que no están en el listado de vehículos: se agregan al enviar. */
+async function agregarPlacasNuevas(movs:MovZodme[]){
+  const lista=leerVehiculos(); if(!lista.length) return;   // sin listado en el teléfono no se sabe cuáles faltan
+  const clave=(p:string)=>p.toUpperCase().replace(/\s+/g,'');
+  const conocidas=new Set(lista.map(v=>clave(v.placa)));
+  for(const m of movs){
+    if(!m.placa||conocidas.has(clave(m.placa))) continue;
+    conocidas.add(clave(m.placa));
+    const{data,error}=await supabase.from('zodme_vehiculos').insert({placa:m.placa,conductor:m.conductor}).select('id,placa,conductor,activo');
+    if(error){ if(esErrorDeRed(error)) break; continue; }   // ya existía o sin permiso: no estorba
+    if(data?.length) lista.push(data[0] as VehiculoZodme);
   }
-  return {enviados,pendientes:leerCola().length,error};
+  guardarVehiculos(lista.sort((a,b)=>a.placa.localeCompare(b.placa)));
 }
 
 /** Solo las columnas de la tabla (sin campos calculados). */
@@ -51,4 +84,5 @@ export function leerMateriales():MaterialZodme[]{ return leer<MaterialZodme[]>(C
 /** Listado de vehículos guardado en el teléfono, para elegir placa sin señal. */
 export function guardarVehiculos(l:VehiculoZodme[]){ try{ escribir(CLAVE_VEHICULOS, l); }catch{} }
 export function leerVehiculos():VehiculoZodme[]{ return leer<VehiculoZodme[]>(CLAVE_VEHICULOS, []); }
+/** Al cerrar sesión: se borran las copias, pero NO la cola (son registros aún sin enviar). */
 export function limpiarCopiasZodme(){ try{ for(const k of [CLAVE_RECIENTES,CLAVE_MATERIALES,CLAVE_VEHICULOS]) localStorage.removeItem(k); }catch{} }

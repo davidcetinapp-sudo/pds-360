@@ -11,7 +11,7 @@ import {
   CODIGO_FORMATO, MATERIALES_BASE, formatoPlaca, descargarExcel, excelFormato, fechaDMY, fmtM3, hojaFormatoHTML, hora12, horaHM,
   imprimirFormato, nombreArchivo, ordenar, ANCHO_HOJA_PX, type MaterialZodme, type MovZodme, type Movimiento, type VehiculoZodme,
 } from '@/lib/zodme/formato';
-import { encolar, enviarCola, esErrorDeRed, fila, guardarMateriales, guardarRecientes, guardarVehiculos, leerCola, leerMateriales, leerRecientes, leerVehiculos, quitarDeCola } from '@/lib/zodme/cola';
+import { encolar, enviarCola, esErrorDeRed, fila, guardarMateriales, guardarRecientes, guardarVehiculos, leerCola, leerMateriales, leerRecientes, leerVehiculos, pendientesDe, quitarDeCola } from '@/lib/zodme/cola';
 import { PROYECTO_NOMBRE } from '@/lib/proyecto';
 
 type Toast=(k:'ok'|'err'|'info',m:string)=>void;
@@ -58,7 +58,7 @@ export function ZodmeModule({user,areas,showToast,inicial='dia'}:{user:Profile;a
   const[dia,setDia]=useState(hoyISO());
   const[movsDia,setMovsDia]=useState<MovZodme[]>([]);
   const[recientes,setRecientes]=useState<MovZodme[]>(()=>typeof window!=='undefined'?leerRecientes():[]);
-  const[cola,setCola]=useState(()=>typeof window!=='undefined'?leerCola().length:0);
+  const[cola,setCola]=useState(()=>typeof window!=='undefined'?pendientesDe(user.id):0);
   const[sinSenal,setSinSenal]=useState(false);
   const[cargando,setCargando]=useState(true);
   const[version,setVersion]=useState(0);
@@ -155,9 +155,9 @@ export function ZodmeModule({user,areas,showToast,inicial='dia'}:{user:Profile;a
   const sincronizar=useCallback(async(avisar=false)=>{
     const r=await enviarCola(); setCola(r.pendientes);
     if(r.error) showToast('err',`Un registro guardado en el teléfono no se pudo enviar: ${r.error}`);
-    else if(r.enviados){ showToast('ok',`${r.enviados} ${r.enviados===1?'registro enviado':'registros enviados'}`); recargar(); }
+    else if(r.enviados){ showToast('ok',`${r.enviados} ${r.enviados===1?'registro guardado sin señal ya fue enviado':'registros guardados sin señal ya fueron enviados'}`); recargar(); void cargarVehiculos(); }
     else if(avisar&&r.pendientes) showToast('info','Sigue sin señal. Se enviarán solos al volver la conexión.');
-  },[recargar,showToast]);
+  },[recargar,showToast,cargarVehiculos]);
   useEffect(()=>{
     const t0=setTimeout(()=>sincronizar(),0);
     const alVolver=()=>sincronizar();
@@ -178,7 +178,10 @@ export function ZodmeModule({user,areas,showToast,inicial='dia'}:{user:Profile;a
     encolar(m);
     setMovsDia(p=>m.fecha===dia?[...p.filter(x=>x.id!==m.id),m]:p);
     setRecientes(p=>[m,...p]);
-    const r=await enviarCola(); setCola(r.pendientes);
+    let r=await enviarCola();
+    // Si ya había un envío en curso (empezó antes de este registro), se intenta otra vez.
+    if(!r.error&&leerCola().some(c=>c.id===m.id)&&navigator.onLine) r=await enviarCola();
+    setCola(r.pendientes);
     const pend=leerCola().some(c=>c.id===m.id);
     if(r.error) showToast('err',`Quedó guardado en el teléfono, pero no se pudo enviar: ${r.error}`);
     else if(pend) showToast('info',`${m.placa||'El registro'} guardado en el teléfono. Se enviará al volver la señal.`);
@@ -186,14 +189,14 @@ export function ZodmeModule({user,areas,showToast,inicial='dia'}:{user:Profile;a
     if(!pend) recargar();
   }
   async function guardarEdicion(m:MovZodme){
-    if(leerCola().some(c=>c.id===m.id)){ encolar(m); setCola(leerCola().length); showToast('ok','Cambios guardados en el teléfono'); return; }
+    if(leerCola().some(c=>c.id===m.id)){ encolar(m); setCola(pendientesDe(user.id)); showToast('ok','Cambios guardados en el teléfono'); return; }
     const{data,error}=await supabase.from('zodme_movimientos').update(fila(m)).eq('id',m.id).select('id');
     if(error) throw new Error(esErrorDeRed(error)?'Se necesita señal para cambiar un registro ya enviado.':`No se guardaron los cambios: ${error.message}`);
     if(!data?.length) throw new Error('No tienes permiso para cambiar este registro.');
     showToast('ok','Cambios guardados'); recargar();
   }
   async function eliminar(m:MovZodme){
-    if(leerCola().some(c=>c.id===m.id)){ quitarDeCola(m.id); setCola(leerCola().length); }
+    if(leerCola().some(c=>c.id===m.id)){ quitarDeCola(m.id); setCola(pendientesDe(user.id)); }
     else{
       const{data,error}=await supabase.from('zodme_movimientos').delete().eq('id',m.id).select('id');
       if(error) throw new Error(esErrorDeRed(error)?'Se necesita señal para eliminar un registro ya enviado.':`No se eliminó: ${error.message}`);

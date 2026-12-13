@@ -26,6 +26,8 @@ export function encolar(insp:Inspeccion){
   cola.push(insp);
   escribir(CLAVE_COLA, cola);
 }
+/** Pendientes que puede enviar este usuario. */
+export function pendientesDe(uid?:string|null){ return leerCola().filter(i=>!uid||!i.usuario_id||i.usuario_id===uid).length; }
 export function enCola(id:string){ return leerCola().some(i=>i.id===id); }
 export function quitarDeCola(id:string){ escribir(CLAVE_COLA, leerCola().filter(i=>i.id!==id)); }
 
@@ -39,8 +41,12 @@ let enviando:Promise<{enviadas:number;pendientes:number;error?:string}>|null=nul
 export function enviarCola(){
   if(enviando) return enviando;
   enviando=(async()=>{
+    const{data:{session}}=await supabase.auth.getSession();
+    const uid=session?.user?.id;
+    if(!uid) return {enviadas:0,pendientes:leerCola().length};
     let enviadas=0; let error:string|undefined;
     for(const insp of leerCola()){
+      if(insp.usuario_id&&insp.usuario_id!==uid) continue;   // de otro usuario: espera a que vuelva a entrar
       const{error:e}=await supabase.rpc('guardar_inspeccion_kit',{p:insp});
       if(e){
         if(esErrorDeRed(e)) break;          // sin señal: se intenta más tarde
@@ -49,7 +55,7 @@ export function enviarCola(){
       escribir(CLAVE_COLA, leerCola().filter(i=>i.id!==insp.id));
       enviadas++;
     }
-    return {enviadas, pendientes:leerCola().length, error};
+    return {enviadas, pendientes:pendientesDe(uid), error};
   })().catch(e=>({enviadas:0,pendientes:leerCola().length,error:esErrorDeRed(e)?undefined:String((e as Error)?.message||e)}))
      .finally(()=>{ enviando=null; });
   return enviando;
