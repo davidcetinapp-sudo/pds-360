@@ -4,12 +4,14 @@ export const dynamic = 'force-dynamic';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { supabase, type Profile, type UserRole } from '@/lib/supabase';
 import { Icono } from '@/components/Icono';
+import { KitAmbientalModule, GrillaModulos, KitDefs, codigoDeQR } from '@/components/KitAmbiental';
+import { limpiarCopias } from '@/lib/kit/cola';
 import { ResponsiveContainer, RadialBarChart, RadialBar, PolarAngleAxis, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, BarChart, Bar, PieChart, Pie, Cell, Legend, ComposedChart, ReferenceLine } from 'recharts';
 import * as XLSX from 'xlsx';
 import ExcelJS from 'exceljs';
 
 // ── TIPOS ─────────────────────────────────────────────────────────
-type AppView = 'home'|'especialidad'|'configuracion'|'direccion'|'planear'|'asistencia'|'reporte'|'aprobacion'|'solicitudes'|'dashboard'|'informes'|'catalogos'|'maquinaria'|'config_act'|'usuarios';
+type AppView = 'home'|'especialidad'|'configuracion'|'direccion'|'insp'|'kit'|'planear'|'asistencia'|'reporte'|'aprobacion'|'solicitudes'|'dashboard'|'informes'|'catalogos'|'maquinaria'|'config_act'|'usuarios';
 
 interface EspAct  { id:string; especialidad_es:string; especialidad_en:string; actividad_es:string; actividad_en:string; activo?:boolean; }
 interface Area     { id:string; area_es:string; area_en:string; activo?:boolean; }
@@ -656,6 +658,12 @@ function emptyAct(especialidad_id=''):ActForm {
   return { uid:gid(), especialidad_id, actividad_id:'', area_id:'', areas_adicionales:[], lider_id:'', maquinaria_ids:[], rendimiento_esperado:'', observacion_es:'', observacion_en:'', personal:[] };
 }
 
+// Copias en el teléfono para abrir la app sin señal (inspecciones en campo). Se borran al cerrar sesión.
+const CLAVE_PERFIL='pds360:perfil', CLAVE_CATALOGOS='pds360:catalogos';
+function perfilGuardado(id?:string):Profile|null{
+  try{ const p=JSON.parse(localStorage.getItem(CLAVE_PERFIL)||'null') as Profile|null; return p&&p.activo&&(!id||p.id===id)?p:null; }catch{ return null; }
+}
+
 // ── APP ROOT ──────────────────────────────────────────────────────
 export default function App() {
   const[profile,setProfile]=useState<Profile|null>(null);
@@ -668,6 +676,10 @@ export default function App() {
   const[toast,setToast]=useState<{k:'ok'|'err'|'info';m:string}|null>(null);
   // Especialidad en la que entró el usuario desde el inicio (Forestal, Fauna…): viaja a Planear, Asistencia y Reporte.
   const[espActiva,setEspActiva]=useState('');
+  // Código de kit que llegó por el QR pegado en el kit (…/?kit=KIT-022): abre la inspección de ese kit.
+  const[kitQR,setKitQR]=useState(()=>{ if(typeof window==='undefined') return ''; const k=new URLSearchParams(window.location.search).get('kit'); return k?codigoDeQR(k):''; });
+  useEffect(()=>{ if(new URLSearchParams(window.location.search).has('kit')) window.history.replaceState(null,'',window.location.pathname); },[]);
+  const entrar=useCallback((p:Profile)=>{ setProfile(p); if(kitQR) setView('kit'); },[kitQR]);
 
   useEffect(()=>{
     (async()=>{
@@ -675,9 +687,13 @@ export default function App() {
         const{data:{session}}=await supabase.auth.getSession();
         if(session?.user){
           const{data:p}=await supabase.from('profiles').select('*').eq('id',session.user.id).single();
-          if(p) setProfile(p as Profile);
+          if(p){ entrar(p as Profile); try{ localStorage.setItem(CLAVE_PERFIL,JSON.stringify(p)); }catch{} }
+          else if(!navigator.onLine){ const c=perfilGuardado(session.user.id); if(c) entrar(c); }
         }
-      } catch(e){ console.error('Auth:',e); }
+      } catch(e){
+        // Sin señal: se entra con el último perfil guardado en el teléfono (para inspeccionar en campo).
+        const c=perfilGuardado(); if(c&&!navigator.onLine) entrar(c); else console.error('Auth:',e);
+      }
       finally{ setLoading(false); }
     })();
     const{data:{subscription}}=supabase.auth.onAuthStateChange((_,session)=>{
@@ -702,7 +718,10 @@ export default function App() {
         supabase.from('maquinaria').select('*').order('item_id'),
         supabase.from('config_actividades').select('*'),
       ]);
-      setCatalogs({ especialidades_actividades:(ea.data||[]) as EspAct[], areas:(ar.data||[]) as Area[], lideres:(li.data||[]) as Lider[], personal:(pe.data||[]) as Personal[] });
+      if(ea.error&&!navigator.onLine){ try{ const c=localStorage.getItem(CLAVE_CATALOGOS); if(c){ setCatalogs(JSON.parse(c) as Catalogs); return; } }catch{} }
+      const cat={ especialidades_actividades:(ea.data||[]) as EspAct[], areas:(ar.data||[]) as Area[], lideres:(li.data||[]) as Lider[], personal:(pe.data||[]) as Personal[] };
+      setCatalogs(cat);
+      if(!ea.error){ try{ localStorage.setItem(CLAVE_CATALOGOS,JSON.stringify(cat)); }catch{} }
       setMaq((ma.data||[]) as Maq[]);
       setCA((ca.data||[]) as ConfigAct[]);
     } catch(e){ console.error('Catálogos:',e); }
@@ -725,6 +744,8 @@ export default function App() {
 
   async function handleLogout(){
     await supabase.auth.signOut();
+    try{ localStorage.removeItem(CLAVE_PERFIL); localStorage.removeItem(CLAVE_CATALOGOS); }catch{}
+    limpiarCopias();
     setProfile(null); setCatalogs(null); setView('home');
   }
 
@@ -734,7 +755,7 @@ export default function App() {
       <span className="text-sm">Iniciando PDS 360…</span>
     </div>
   );
-  if(!profile) return <LoginScreen onLogin={setProfile} showToast={showToast} toast={toast}/>;
+  if(!profile) return <LoginScreen onLogin={entrar} showToast={showToast} toast={toast}/>;
 
   const u=profile;
   const canEdit=['admin','lider','tecnico'].includes(u.rol);
@@ -758,7 +779,10 @@ export default function App() {
       <main className="flex-1 p-3 sm:p-5 pb-28 md:pb-5 max-w-7xl mx-auto w-full">
         <RutaActual view={view} espActiva={espActiva} catalogs={catalogs} setView={cambiarVista}/>
         {view==='home'       &&<HomeScreen user={u} setView={cambiarVista} notifs={notifs} catalogs={catalogs} onEntrarEsp={setEspActiva}/>}
-        {view==='especialidad'&&<EspecialidadHub user={u} catalogs={catalogs} espId={espActiva} setView={cambiarVista}/>}
+        {view==='especialidad'&&<EspecialidadHub user={u} catalogs={catalogs} espId={espActiva} setView={cambiarVista} showToast={showToast}/>}
+        {view==='insp'&&<InspeccionesHub setView={cambiarVista}/>}
+        {view==='kit'&&<KitAmbientalModule key={espActiva===TODAS?'dir':'amb'} user={u} areas={catalogs?.areas||[]} showToast={showToast}
+          inicial={espActiva===TODAS&&!kitQR?'resultados':'lista'} kitInicial={kitQR} onKitInicialUsado={()=>setKitQR('')}/>}
         {view==='planear'    &&canPlanear&&<PlaneacionModule key={espActiva} user={u} catalogs={catalogs} maquinaria={maquinaria} showToast={showToast} readOnly={u.rol==='cliente'} espInicial={espActiva===TODAS?'':espActiva} consolidado={espActiva===TODAS}/>}
         {view==='asistencia' &&canAsistencia&&<AsistenciaModule key={espActiva} user={u} catalogs={catalogs} showToast={showToast} setView={cambiarVista} espInicial={espActiva} bloquearEsp={!!espActiva&&espActiva!==TODAS}/>}
         {view==='reporte'    &&canReporte&&<ReporteModule key={espActiva} user={u} catalogs={catalogs} maquinaria={maquinaria} configActs={configActs} showToast={showToast} setView={cambiarVista} espInicial={espActiva} bloquearEsp={!!espActiva&&espActiva!==TODAS}/>}
@@ -1105,13 +1129,14 @@ function HomeScreen({user,setView,notifs,catalogs,onEntrarEsp}:{
 
 // ── BARRA DE RUTA ─────────────────────────────────────────────────
 // Muestra dónde está el usuario (Forestal · Planeación, Dirección · Informes…) y cómo volver.
-const NOMBRE_VISTA:Partial<Record<AppView,string>>={planear:'Planeación',asistencia:'Asistencia',reporte:'Reporte del día',dashboard:'Dashboard',informes:'Informes',
+const NOMBRE_VISTA:Partial<Record<AppView,string>>={insp:'Inspecciones',kit:'Inspección Kit Ambiental',planear:'Planeación',asistencia:'Asistencia',reporte:'Reporte del día',dashboard:'Dashboard',informes:'Informes',
   aprobacion:'Aprobar',solicitudes:'Solicitudes',maquinaria:'Maquinaria',config_act:'Configurar actividades',catalogos:'Catálogos',usuarios:'Usuarios'};
 function RutaActual({view,espActiva,catalogs,setView}:{view:AppView;espActiva:string;catalogs:Catalogs|null;setView:(v:AppView)=>void}){
   const nombre=NOMBRE_VISTA[view]; if(!nombre) return null;
   const deConfig=['solicitudes','maquinaria','config_act','catalogos','usuarios'].includes(view);
   let padre:{texto:string;vista:AppView}|null=null;
   if(deConfig) padre={texto:'Configuración',vista:'configuracion'};
+  else if(view==='kit'&&espActiva!==TODAS) padre={texto:'Inspecciones',vista:'insp'};
   else if(espActiva===TODAS) padre={texto:'Dirección',vista:'direccion'};
   else if(espActiva){ const e=catalogs?.especialidades_actividades.find(x=>x.id===espActiva); if(e) padre={texto:e.especialidad_es,vista:'especialidad'}; }
   else if(view==='aprobacion') padre={texto:'Configuración',vista:'configuracion'};
@@ -1160,7 +1185,8 @@ function DireccionHub({user,setView}:{user:Profile;setView:(v:AppView)=>void}){
     {key:'asistencia',label:'Asistencia',icono:'asistencia',ayuda:'Todas las especialidades del día y reporte de distribución ES / 中文'},
     {key:'informes',label:'Informes',icono:'reporte',ayuda:'Excel y PDF del proyecto por rango de fechas'},
     {key:'dashboard',label:'Dashboard',icono:'avance',ayuda:'Avance, metas, asistencia, maquinaria e incidentes'},
-  ] as {key:AppView;label:string;icono:string;ayuda:string}[]).filter(t=>ok.has(t.key));
+    {key:'kit',label:'Inspección Kit Ambiental',icono:'check',ayuda:'Resumen o detalle de los kits, inspecciones y hallazgos'},
+  ] as {key:AppView;label:string;icono:string;ayuda:string}[]).filter(t=>t.key==='kit'||ok.has(t.key));
   return <MenuFunciones titulo="Dirección" subtitulo="Todo el proyecto, todas las especialidades" icono="avance" oscuro items={items} setView={setView}/>;
 }
 
@@ -1172,8 +1198,50 @@ function ConfiguracionHub({user,setView}:{user:Profile;setView:(v:AppView)=>void
 // ── INICIO DE UNA ESPECIALIDAD ────────────────────────────────────
 // Entrar a Forestal, Fauna, Epífitas… y tener ahí sus tareas del día.
 // Es una sola pantalla para todas: la especialidad elegida viaja a Planear, Asistencia y Reporte.
-function EspecialidadHub({user,catalogs,espId,setView}:{user:Profile;catalogs:Catalogs|null;espId:string;setView:(v:AppView)=>void}){
+// Ambiental: sus módulos en una cuadrícula ilustrada (Planeación, Asistencia, Reporte del día, Dashboard,
+// Informes, Inspecciones y Registros). Inspecciones y Registros son los módulos nuevos.
+function AmbientalHub({user,nombre,setView,showToast}:{user:Profile;nombre:string;setView:(v:AppView)=>void;showToast:(k:'ok'|'err'|'info',m:string)=>void}){
+  const ok=new Set(tabsPara(user).filter(t=>t.show).map(t=>t.key));
+  const e=estiloEsp(nombre);
+  const items=[
+    {key:'planear',label:'Planeación',icono:'planeacion'},
+    {key:'asistencia',label:'Asistencia',icono:'asistencia'},
+    {key:'reporte',label:'Reporte del día',icono:'reporte'},
+    {key:'dashboard',label:'Dashboard',icono:'dashboard'},
+    {key:'informes',label:'Informes',icono:'informes'},
+  ].filter(t=>ok.has(t.key as AppView)).map(t=>({...t,onClick:()=>setView(t.key as AppView)}));
+  return(
+    <div className="space-y-6 max-w-4xl mx-auto">
+      <button onClick={()=>setView('home')} className="inline-flex items-center gap-1 text-[13px] font-medium text-suave hover:text-marca"><Icono nombre="atras" className="w-4 h-4"/>Especialidades</button>
+      <section className="flex items-center gap-3">
+        <IconoEsp nombre={nombre} size={52}/>
+        <div><p className="text-[13px] text-suave">{fechaLarga()}</p><h1 className="text-2xl font-bold tracking-tight leading-tight" style={{color:e.color}}>{nombre}</h1></div>
+      </section>
+      <GrillaModulos items={[...items,
+        {key:'insp',label:'Inspecciones',icono:'inspecciones',nuevo:true,onClick:()=>setView('insp')},
+        {key:'registros',label:'Registros',icono:'registros',nuevo:true,sub:'Próximamente',onClick:()=>showToast('info','Registros llega en la siguiente etapa: los formatos de registro se agregan uno a uno.')},
+      ]}/>
+    </div>
+  );
+}
+
+function InspeccionesHub({setView}:{setView:(v:AppView)=>void}){
+  return(
+    <div className="space-y-6 max-w-4xl mx-auto">
+      <KitDefs/>
+      <section><h1 className="text-2xl font-bold tracking-tight">Inspecciones</h1><p className="text-[13px] text-suave">Ambiental · los formatos se agregan uno a uno</p></section>
+      <GrillaModulos items={[{key:'kit',label:'Inspección Kit Ambiental',sub:'F-AM-517-12',icono:'kit',nuevo:true,onClick:()=>setView('kit')}]}/>
+    </div>
+  );
+}
+
+function EspecialidadHub({user,catalogs,espId,setView,showToast}:{user:Profile;catalogs:Catalogs|null;espId:string;setView:(v:AppView)=>void;showToast:(k:'ok'|'err'|'info',m:string)=>void}){
   const esp=catalogs?.especialidades_actividades.find(e=>e.id===espId);
+  if(esp&&normKey(esp.especialidad_es||'').startsWith('ambiental')) return <AmbientalHub user={user} nombre={esp.especialidad_es} setView={setView} showToast={showToast}/>;
+  return <EspecialidadHubDia user={user} catalogs={catalogs} esp={esp} setView={setView}/>;
+}
+
+function EspecialidadHubDia({user,catalogs,esp,setView}:{user:Profile;catalogs:Catalogs|null;esp:EspAct|undefined;setView:(v:AppView)=>void}){
   const[st,setSt]=useState<{actividades:number;personas:number;reporte:boolean;asistencia:boolean}|null>(null);
   useEffect(()=>{
     if(!esp||!catalogs) return;

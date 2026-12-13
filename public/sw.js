@@ -1,15 +1,17 @@
-// Powerchina PDS 360 — Service Worker v4
+// Powerchina PDS 360 — Service Worker v5
 //
 // Qué hace: permite instalar la app y acelera la carga guardando SOLO los archivos de la app
-// (código y estilos de cada versión, íconos).
+// (código y estilos de cada versión, íconos) y los formatos del sistema de calidad (plantilla Excel
+// y logo), para poder diligenciar y descargar una inspección sin señal.
+// Si se cambia una plantilla en /formatos/, sube el número de CACHE_NAME para que los teléfonos la renueven.
 //
 // Qué NO hace, a propósito: nunca guarda respuestas de la base de datos (Supabase) ni de /api.
 // La versión anterior las guardaba ("cache-first" para todo GET, incluso de otros dominios):
 // por eso la app mostraba datos viejos tras guardar y los datos de un usuario quedaban en el
 // teléfono después de cerrar sesión. Al activarse, esta versión borra esas cachés antiguas.
 
-const CACHE_NAME = 'pds360-v4';
-const STATIC_URLS = ['/icons/icon-192.png', '/icons/icon-512.png', '/manifest.json'];
+const CACHE_NAME = 'pds360-v5';
+const STATIC_URLS = ['/icons/icon-192.png', '/icons/icon-512.png', '/manifest.json', '/formatos/F-AM-517-12.xlsx', '/formatos/logo-powerchina.jpeg'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(
@@ -28,7 +30,7 @@ self.addEventListener('activate', (e) => {
 });
 
 function esEstatico(url) {
-  return url.pathname.startsWith('/_next/static/') || url.pathname.startsWith('/icons/') || url.pathname === '/manifest.json';
+  return url.pathname.startsWith('/_next/static/') || url.pathname.startsWith('/icons/') || url.pathname.startsWith('/formatos/') || url.pathname === '/manifest.json';
 }
 
 self.addEventListener('fetch', (e) => {
