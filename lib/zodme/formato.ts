@@ -6,7 +6,7 @@ import ExcelJS from 'exceljs';
 
 export type Movimiento='entrada'|'salida';
 export interface MovZodme{
-  id:string; fecha:string; movimiento:Movimiento; hora:string; placa:string; conductor:string|null;
+  id:string; fecha:string; movimiento:Movimiento; hora:string|null; placa:string|null; conductor:string|null;
   origen:string|null; destino:string|null; tipo_material:string|null; volumen_m3:number|null;
   celda:string|null; responsable:string|null; observaciones:string|null;
   usuario_id?:string|null; created_at?:string;
@@ -18,7 +18,7 @@ export const PLANTILLA='/formatos/F-AM-502-12.xlsx';
 export const LOGO='/formatos/logo-powerchina.jpeg';
 
 /** Materiales sugeridos; el campo es libre y también recuerda los que ya se han escrito. */
-export const MATERIALES_BASE=['Material de excavación','Descapote / capa vegetal','RCD (escombros)','Roca','Lodos','Material de relleno'];
+export const MATERIALES_BASE=['Descapote','Excavación','Raices','Piedra'];
 
 // ── Medidas del formato original (hoja "ZODME") ───────────────────────
 // Anchos en caracteres de Excel para A..N y altos de fila en puntos.
@@ -41,15 +41,21 @@ const CENTRADAS=[0,1,2,3,4,9];
 
 const esc=(s:unknown)=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 export function fechaDMY(iso:string){ if(!iso) return ''; const[y,m,d]=iso.slice(0,10).split('-'); return `${d}/${m}/${y}`; }
-export const horaHM=(h:string)=>(h||'').slice(0,5);
+export const horaHM=(h:string|null|undefined)=>(h||'').slice(0,5);
+/** Placa como se escribe en Colombia: "THX 737" (tres letras, espacio, el resto). Sirve igual para agrupar. */
+export function formatoPlaca(p:string|null|undefined){
+  const t=(p||'').toUpperCase().replace(/[\s\-.]+/g,'');
+  const m=t.match(/^([A-Z]{3})(\d{2,3}[A-Z]?)$/);
+  return m?`${m[1]} ${m[2]}`:t;
+}
 export function fmtM3(n:number|null|undefined){ if(n===null||n===undefined||Number.isNaN(+n)) return ''; return (+n).toLocaleString('es-CO',{maximumFractionDigits:2}); }
 
 /** Ordena como se escriben en el cuaderno: por fecha y hora. */
-export function ordenar(movs:MovZodme[]){ return [...movs].sort((a,b)=>a.fecha.localeCompare(b.fecha)||a.hora.localeCompare(b.hora)); }
+export function ordenar(movs:MovZodme[]){ return [...movs].sort((a,b)=>a.fecha.localeCompare(b.fecha)||(a.hora||'').localeCompare(b.hora||'')); }
 
 /** Valores de una fila en el orden de columnas B..N del formato. */
 function filaValores(m:MovZodme){
-  return [fechaDMY(m.fecha), m.movimiento==='entrada'?'X':'', m.movimiento==='salida'?'X':'', horaHM(m.hora), m.placa, m.conductor||'',
+  return [fechaDMY(m.fecha), m.movimiento==='entrada'?'X':'', m.movimiento==='salida'?'X':'', horaHM(m.hora), m.placa||'', m.conductor||'',
     m.origen||'', m.destino||'', m.tipo_material||'', fmtM3(m.volumen_m3), m.celda||'', m.responsable||'', m.observaciones||''];
 }
 

@@ -8,7 +8,7 @@ import { supabase, type Profile } from '@/lib/supabase';
 import { Icono } from '@/components/Icono';
 import { Badge, Encabezado, Modal } from '@/components/KitAmbiental';
 import {
-  CODIGO_FORMATO, MATERIALES_BASE, descargarExcel, excelFormato, fechaDMY, fmtM3, hojaFormatoHTML, horaHM,
+  CODIGO_FORMATO, MATERIALES_BASE, formatoPlaca, descargarExcel, excelFormato, fechaDMY, fmtM3, hojaFormatoHTML, horaHM,
   imprimirFormato, nombreArchivo, ordenar, ANCHO_HOJA_PX, type MovZodme, type Movimiento,
 } from '@/lib/zodme/formato';
 import { encolar, enviarCola, esErrorDeRed, fila, guardarRecientes, leerCola, leerRecientes, quitarDeCola } from '@/lib/zodme/cola';
@@ -25,7 +25,7 @@ const horaAhora=()=>{ const d=new Date(); return `${String(d.getHours()).padStar
 const sumarDias=(f:string,n:number)=>{ const[y,m,d]=f.split('-').map(Number); return iso(new Date(y,m-1,d+n)); };
 const noCacheTs=()=>new Date(Date.now()+86400000).toISOString();
 const uuid=()=>(typeof crypto!=='undefined'&&'randomUUID' in crypto)?crypto.randomUUID():'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,c=>{const r=Math.random()*16|0;return (c==='x'?r:(r&3|8)).toString(16);});
-const normPlaca=(p:string)=>p.toUpperCase().replace(/[\s-]+/g,'');
+const normPlaca=(p:string|null|undefined)=>formatoPlaca(p);
 const fechaLarga=(f:string)=>{ const[y,m,d]=f.split('-').map(Number); return new Date(y,m-1,d).toLocaleDateString('es-CO',{weekday:'long',day:'numeric',month:'long'}); };
 
 const puedeRegistrar=(u:Profile)=>['admin','lider','tecnico'].includes(u.rol);
@@ -73,7 +73,7 @@ export function ZodmeModule({user,areas,showToast,inicial='dia'}:{user:Profile;a
     (async()=>{ try{
       const[a,b]=await Promise.all([
         supabase.from('zodme_movimientos').select('*').eq('fecha',d).lte('created_at',noCacheTs()).order('hora').order('created_at'),
-        supabase.from('zodme_movimientos').select('*').lte('created_at',noCacheTs()).order('created_at',{ascending:false}).limit(600),
+        supabase.from('zodme_movimientos').select('*').lte('created_at',noCacheTs()).order('fecha',{ascending:false}).order('hora',{ascending:false,nullsFirst:false}).limit(600),
       ]);
       const err=a.error||b.error; if(err) throw err;
       if(!vivo) return;
@@ -115,7 +115,7 @@ export function ZodmeModule({user,areas,showToast,inicial='dia'}:{user:Profile;a
     const r=await enviarCola(); setCola(r.pendientes);
     const pend=leerCola().some(c=>c.id===m.id);
     if(r.error) showToast('err',`Quedó guardado en el teléfono, pero no se pudo enviar: ${r.error}`);
-    else if(pend) showToast('info',`${m.placa} guardado en el teléfono. Se enviará al volver la señal.`);
+    else if(pend) showToast('info',`${m.placa||'El registro'} guardado en el teléfono. Se enviará al volver la señal.`);
     else showToast('ok',`${m.movimiento==='entrada'?'Entrada':'Salida'} de ${m.placa} registrada`);
     if(!pend) recargar();
   }
@@ -190,9 +190,9 @@ function VistaDia({user,dia,setDia,movs,pendientes,cargando,onNuevo,onAbrir,onRe
           {movs.map(m=>(
             <button key={m.id} onClick={()=>onAbrir(m)} className="w-full p-3 flex items-center gap-3 text-left hover:bg-fondo">
               <span className="w-1.5 self-stretch rounded-full" style={{background:m.movimiento==='entrada'?COLOR_ENTRADA:COLOR_SALIDA}} aria-hidden="true"/>
-              <span className="text-[15px] font-bold tabular-nums w-12 shrink-0">{horaHM(m.hora)}</span>
+              <span className="text-[15px] font-bold tabular-nums w-12 shrink-0">{horaHM(m.hora)||'—'}</span>
               <span className="flex-1 min-w-0">
-                <b className="block text-[15px] tracking-wide">{m.placa}{m.conductor?<span className="font-medium text-suave tracking-normal"> · {m.conductor}</span>:null}</b>
+                <b className="block text-[15px] tracking-wide">{normPlaca(m.placa)||'Sin placa'}{m.conductor?<span className="font-medium text-suave tracking-normal"> · {m.conductor}</span>:null}</b>
                 <span className="block text-[12.5px] text-suave truncate">{[m.tipo_material,[m.origen,m.destino].filter(Boolean).join(' → '),m.celda].filter(Boolean).join(' · ')||'Sin detalle'}</span>
               </span>
               <span className="text-right shrink-0">
@@ -226,7 +226,7 @@ function FormMovimiento({user,areas,recientes,tipoInicial,edicion,soloLectura,sh
   onVolver:()=>void; onGuardarNuevo:(m:MovZodme)=>Promise<void>; onGuardarEdicion:(m:MovZodme)=>Promise<void>; onEliminar:(m:MovZodme)=>Promise<void>;
 }){
   const inicial=():Campos=>edicion
-    ?{movimiento:edicion.movimiento,fecha:edicion.fecha,hora:horaHM(edicion.hora),placa:edicion.placa,conductor:edicion.conductor||'',origen:edicion.origen||'',destino:edicion.destino||'',
+    ?{movimiento:edicion.movimiento,fecha:edicion.fecha,hora:horaHM(edicion.hora),placa:edicion.placa||'',conductor:edicion.conductor||'',origen:edicion.origen||'',destino:edicion.destino||'',
       tipo_material:edicion.tipo_material||'',volumen:edicion.volumen_m3===null||edicion.volumen_m3===undefined?'':String(edicion.volumen_m3),celda:edicion.celda||'',responsable:edicion.responsable||'',observaciones:edicion.observaciones||''}
     :{movimiento:tipoInicial,fecha:hoyISO(),hora:horaAhora(),placa:'',conductor:'',origen:'',destino:'',tipo_material:'',volumen:'',celda:'',responsable:user.nombre,observaciones:''};
   const[c,setC]=useState<Campos>(inicial);
@@ -251,13 +251,13 @@ function FormMovimiento({user,areas,recientes,tipoInicial,edicion,soloLectura,sh
 
   function armar():MovZodme|null{
     const placa=normPlaca(c.placa);
-    if(!placa){ showToast('err','Escribe la placa del vehículo'); return null; }
+    if(!placa&&!(edicion&&!edicion.placa)){ showToast('err','Escribe la placa del vehículo'); return null; }
     const vol=c.volumen.trim()===''?null:Number(c.volumen.replace(',','.'));
-    if(vol===null){ showToast('err','Escribe el volumen en m³'); return null; }
-    if(Number.isNaN(vol)||vol<0){ showToast('err','El volumen debe ser un número, por ejemplo 14 o 7,5'); return null; }
-    if(!c.hora){ showToast('err','Falta la hora'); return null; }
+    if(vol===null&&!edicion){ showToast('err','Escribe el volumen en m³'); return null; }
+    if(vol!==null&&(Number.isNaN(vol)||vol<0)){ showToast('err','El volumen debe ser un número, por ejemplo 14 o 7,5'); return null; }
+    if(!c.hora&&!edicion){ showToast('err','Falta la hora'); return null; }
     const t=(s:string)=>s.trim()||null;
-    return {id:edicion?.id||uuid(),fecha:c.fecha,movimiento:c.movimiento,hora:c.hora,placa,conductor:t(c.conductor),origen:t(c.origen),destino:t(c.destino),
+    return {id:edicion?.id||uuid(),fecha:c.fecha,movimiento:c.movimiento,hora:c.hora||null,placa:placa||null,conductor:t(c.conductor),origen:t(c.origen),destino:t(c.destino),
       tipo_material:t(c.tipo_material),volumen_m3:vol,celda:t(c.celda),responsable:t(c.responsable),observaciones:t(c.observaciones),
       usuario_id:edicion?edicion.usuario_id:user.id,created_at:edicion?.created_at};
   }
@@ -335,7 +335,7 @@ function FormMovimiento({user,areas,recientes,tipoInicial,edicion,soloLectura,sh
       </div>
       {confirmar&&edicion&&<Modal titulo="Eliminar registro" onCerrar={()=>setConfirmar(false)}>
         <div className="space-y-3">
-          <p className="text-[15px]">¿Eliminar la {edicion.movimiento} de <b>{edicion.placa}</b> del <b>{fechaDMY(edicion.fecha)}</b> a las <b>{horaHM(edicion.hora)}</b>?</p>
+          <p className="text-[15px]">¿Eliminar la {edicion.movimiento} de <b>{edicion.placa||'sin placa'}</b> del <b>{fechaDMY(edicion.fecha)}</b> a las <b>{horaHM(edicion.hora)}</b>?</p>
           <p className="text-sm text-suave">No se puede deshacer.</p>
           <div className="flex gap-2">
             <button className="btn-secondary flex-1" onClick={()=>setConfirmar(false)}>Cancelar</button>
@@ -393,7 +393,7 @@ function Reportes({user,showToast,onVolver}:{user:Profile;showToast:Toast;onVolv
     const s=(l:MovZodme[])=>l.reduce((a,m)=>a+(+(m.volumen_m3||0)),0);
     const dias=new Set(movs.map(m=>m.fecha)).size;
     return {viajes:movs.length,m3:s(movs),ent:ent.length,entM3:s(ent),sal:sal.length,salM3:s(sal),
-      vehiculos:new Set(movs.map(m=>normPlaca(m.placa))).size,prom:movs.length?s(movs)/movs.length:0,dias};
+      vehiculos:new Set(movs.map(m=>normPlaca(m.placa)).filter(Boolean)).size,prom:movs.length?s(movs)/movs.length:0,dias};
   },[movs]);
   const porDia=useMemo(()=>{
     const g=new Map<string,{fecha:string;dia:string;entrada:number;salida:number;viajes:number}>();
@@ -404,7 +404,7 @@ function Reportes({user,showToast,onVolver}:{user:Profile;showToast:Toast;onVolv
   const porMaterial=useMemo(()=>agrupar(lista,m=>m.tipo_material||''),[lista]);
   const porOrigen=useMemo(()=>agrupar(lista,m=>m.origen||''),[lista]);
   const porCelda=useMemo(()=>agrupar(lista,m=>m.celda||''),[lista]);
-  const porPlaca=useMemo(()=>{ const g=agrupar(lista,m=>normPlaca(m.placa)); const cond=new Map(lista.map(m=>[normPlaca(m.placa),m.conductor||''])); return g.map(x=>({...x,conductor:cond.get(x.nombre)||''})).sort((a,b)=>b.viajes-a.viajes||b.m3-a.m3); },[lista]);
+  const porPlaca=useMemo(()=>{ const g=agrupar(lista,m=>normPlaca(m.placa)||'Sin placa'); const cond=new Map(lista.map(m=>[normPlaca(m.placa),m.conductor||''])); return g.map(x=>({...x,conductor:cond.get(x.nombre)||''})).sort((a,b)=>b.viajes-a.viajes||b.m3-a.m3); },[lista]);
 
   async function excel(){
     setDescargando(true);
@@ -488,7 +488,7 @@ function Reportes({user,showToast,onVolver}:{user:Profile;showToast:Toast;onVolv
             <thead className="sticky top-0 bg-white"><tr className="text-left text-suave text-[12px]">{['Fecha','Mov.','Hora','Placa','Conductor','Origen','Destino','Material','m³','Celda','Responsable','Observaciones'].map(h=><th key={h} className={`py-1.5 pr-3 font-semibold ${h==='m³'?'text-right':''}`}>{h}</th>)}</tr></thead>
             <tbody>{lista.map(m=><tr key={m.id} className="border-t border-linea">
               <td className="py-1.5 pr-3 tabular-nums">{fechaDMY(m.fecha)}</td><td className="pr-3"><Badge tono={m.movimiento==='entrada'?'azul':'sol'}>{m.movimiento==='entrada'?'Entrada':'Salida'}</Badge></td>
-              <td className="pr-3 tabular-nums">{horaHM(m.hora)}</td><td className="pr-3 font-bold">{m.placa}</td><td className="pr-3">{m.conductor}</td><td className="pr-3">{m.origen}</td><td className="pr-3">{m.destino}</td>
+              <td className="pr-3 tabular-nums">{horaHM(m.hora)}</td><td className="pr-3 font-bold">{normPlaca(m.placa)}</td><td className="pr-3">{m.conductor}</td><td className="pr-3">{m.origen}</td><td className="pr-3">{m.destino}</td>
               <td className="pr-3">{m.tipo_material}</td><td className="pr-3 text-right tabular-nums">{fmtM3(m.volumen_m3)}</td><td className="pr-3">{m.celda}</td><td className="pr-3">{m.responsable}</td><td className="pr-3 max-w-[260px] truncate">{m.observaciones}</td></tr>)}</tbody>
           </table></div>
         </Grafica>

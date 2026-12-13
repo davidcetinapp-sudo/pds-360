@@ -41,3 +41,8 @@ create policy zodme_delete on public.zodme_movimientos for delete to authenticat
 drop trigger if exists zodme_mov_updated on public.zodme_movimientos;
 create trigger zodme_mov_updated before update on public.zodme_movimientos
   for each row execute function public.tocar_updated_at();
+
+-- Registros históricos (cuaderno / Excel anterior): algunos no tienen hora, y los consolidados
+-- diarios de raíces no tienen placa. Por eso hora y placa pueden quedar vacías.
+alter table public.zodme_movimientos alter column hora drop not null;
+alter table public.zodme_movimientos alter column placa drop not null;
