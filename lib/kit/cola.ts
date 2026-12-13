@@ -27,6 +27,7 @@ export function encolar(insp:Inspeccion){
   escribir(CLAVE_COLA, cola);
 }
 export function enCola(id:string){ return leerCola().some(i=>i.id===id); }
+export function quitarDeCola(id:string){ escribir(CLAVE_COLA, leerCola().filter(i=>i.id!==id)); }
 
 export function esErrorDeRed(e:unknown){
   const m=String((e as {message?:string})?.message||e||'');

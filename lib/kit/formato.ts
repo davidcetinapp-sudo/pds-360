@@ -34,7 +34,7 @@ export const ELEMENTOS:ElementoDef[] = [
 export interface ElemInsp { clave:string; nombre:string; estado:Estado|''; conclusion:Conclusion|''; observacion:string }
 export interface Kit {
   id:string; codigo:string; lugar:string; area_id:string|null; suelo:'impermeabilizado'|'natural';
-  mantenimiento:boolean; frecuencia_mes:number; activo:boolean; retirado_en:string|null; retiro_motivo:string|null; created_at?:string;
+  mantenimiento:boolean; frecuencia_mes:number; activo:boolean; retirado_en:string|null; retiro_motivo:string|null; creado_por?:string|null; created_at?:string;
 }
 export interface Inspeccion {
   id:string; kit_id:string; fecha:string; nombre_registra:string; proyecto:string; lugar:string;

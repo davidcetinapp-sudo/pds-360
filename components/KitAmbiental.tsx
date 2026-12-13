@@ -18,12 +18,13 @@ import {
 import {
   borrarBorrador, encolar, enviarCola, esErrorDeRed, guardarBorrador, guardarCopiaInsps, guardarCopiaKits,
   leerBorrador, leerCola, leerCopiaInsps, leerCopiaKits,
+  quitarDeCola,
 } from '@/lib/kit/cola';
 import { PROYECTO_NOMBRE } from '@/lib/proyecto';
 
 type Toast=(k:'ok'|'err'|'info',m:string)=>void;
 interface AreaMin{ id:string; area_es:string }
-export type VistaKit='lista'|'form'|'formato'|'admin'|'resultados'|'hallazgos';
+export type VistaKit='lista'|'form'|'editar'|'formato'|'admin'|'resultados'|'hallazgos';
 
 const LOGO='/formatos/logo-powerchina.jpeg';
 const MESES=['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
@@ -36,6 +37,10 @@ const noCacheTs=()=>new Date(Date.now()+86400000).toISOString();
 const uuid=()=>(typeof crypto!=='undefined'&&'randomUUID' in crypto)?crypto.randomUUID():'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,c=>{const r=Math.random()*16|0;return (c==='x'?r:(r&3|8)).toString(16);});
 const puedeInspeccionar=(u:Profile)=>['admin','lider','tecnico'].includes(u.rol);
 const puedeFirmarRevision=(u:Profile)=>['admin','lider','gerencia'].includes(u.rol);
+/** Editar o eliminar una inspección: quien la hizo, o líder / administrador. */
+const puedeModificar=(u:Profile,i:Inspeccion)=>(!!i.usuario_id&&i.usuario_id===u.id)||['admin','lider'].includes(u.rol);
+/** Eliminar un kit sin inspecciones: quien lo registró, o líder / administrador. */
+const puedeEliminarKit=(u:Profile,k:Kit)=>['admin','lider'].includes(u.rol)||(u.rol==='tecnico'&&k.creado_por===u.id);
 const frecuenciaTexto=(k:Kit)=>k.frecuencia_mes>1?`Prioritario · ${k.frecuencia_mes} al mes`:'Mensual · 1 al mes';
 const TONO:Record<string,string>={Bueno:'g',Conservar:'g',Malo:'a',Cambiar:'a',Inexistente:'r',Adquirir:'r','No aplica':'n'};
 const COLS_INSP='id,kit_id,fecha,nombre_registra,proyecto,lugar,elementos,observaciones,usuario_id,created_at';
@@ -202,6 +207,7 @@ export function KitAmbientalModule({user,areas,showToast,inicial='lista',kitInic
   const[kitForm,setKitForm]=useState<Kit|null>(null);
   const[formato,setFormato]=useState<{insp:Inspeccion;pendiente:boolean}|null>(null);
   const[escaneando,setEscaneando]=useState(false);
+  const[edicion,setEdicion]=useState<Inspeccion|null>(null);
 
   const recargar=useCallback(()=>{ setCargando(true); setVersion(v=>v+1); },[]);
   const cambiarMes=useCallback((m:string)=>{ setCargando(true); setMes(m); },[]);
@@ -289,7 +295,34 @@ export function KitAmbientalModule({user,areas,showToast,inicial='lista',kitInic
     setFormato({insp,pendiente:pend}); setVista('formato'); window.scrollTo({top:0});
   }
 
-  const volverLista=()=>{ setVista('lista'); setKitForm(null); window.scrollTo({top:0}); };
+  // Guardar los cambios de una inspección. Si aún está en la cola (no se ha enviado), se reemplaza allí.
+  async function alGuardarEdicion(insp:Inspeccion){
+    if(leerCola().some(c=>c.id===insp.id)){ borrarBorrador(`ed-${insp.id}`); setEdicion(null); await alEnviar(insp); return; }
+    const{error}=await supabase.rpc('editar_inspeccion_kit',{p:insp});
+    if(error){
+      if(esErrorDeRed(error)) throw new Error('Sin señal: los cambios quedaron en el teléfono. Vuelve a tocar "Guardar cambios" cuando tengas conexión.');
+      throw new Error(`No se guardaron los cambios: ${error.message}`);
+    }
+    borrarBorrador(`ed-${insp.id}`); setEdicion(null);
+    showToast('ok','Cambios guardados'); recargar();
+    await abrirFormato(insp);
+  }
+
+  // Eliminar una inspección (y los hallazgos que abrió).
+  async function eliminarInspeccion(insp:Inspeccion){
+    if(leerCola().some(c=>c.id===insp.id)){
+      quitarDeCola(insp.id); setCola(leerCola().length);
+    } else {
+      const{data,error}=await supabase.from('inspecciones_kit').delete().eq('id',insp.id).select('id');
+      if(error) throw new Error(esErrorDeRed(error)?'Se necesita señal para eliminar una inspección ya enviada.':`No se eliminó: ${error.message}`);
+      if(!data?.length) throw new Error('No tienes permiso para eliminar esta inspección.');
+    }
+    borrarBorrador(`ed-${insp.id}`);
+    setInsps(p=>p.filter(x=>x.id!==insp.id));
+    showToast('ok','Inspección eliminada'); recargar(); volverLista();
+  }
+
+  const volverLista=()=>{ setVista('lista'); setKitForm(null); setEdicion(null); window.scrollTo({top:0}); };
 
   return(
     <div className="max-w-5xl mx-auto">
@@ -301,9 +334,12 @@ export function KitAmbientalModule({user,areas,showToast,inicial='lista',kitInic
 
       {vista==='lista'&&<ListaMes user={user} mes={mesDe(hoyISO())} kits={kits} insps={insps} hallazgos={hallazgos} cargando={cargando}
         onInspeccionar={iniciar} onEscanear={()=>setEscaneando(true)} onIr={v=>{setVista(v);window.scrollTo({top:0});}} onFormato={abrirFormato} kitsPorId={kitsPorId}/>}
-      {vista==='form'&&kitForm&&<FormInspeccion key={kitForm.id} kit={kitForm} user={user} onCancelar={volverLista} onEnviar={alEnviar} showToast={showToast}/>}
+      {vista==='form'&&kitForm&&!edicion&&<FormInspeccion key={kitForm.id} kit={kitForm} user={user} onCancelar={volverLista} onEnviar={alEnviar} showToast={showToast}/>}
+      {vista==='editar'&&edicion&&kitsPorId.get(edicion.kit_id)&&<FormInspeccion key={`ed-${edicion.id}`} kit={kitsPorId.get(edicion.kit_id)!} user={user} edicion={edicion}
+        onCancelar={()=>{ const i=edicion; setEdicion(null); abrirFormato(i); }} onEnviar={alGuardarEdicion} showToast={showToast}/>}
       {vista==='formato'&&formato&&<VistaFormato insp={formato.insp} pendiente={formato.pendiente} kit={kitsPorId.get(formato.insp.kit_id)} user={user}
-        showToast={showToast} onVolver={volverLista} onActualizada={i=>setFormato({insp:i,pendiente:false})} cola={cola}/>}
+        showToast={showToast} onVolver={volverLista} onActualizada={i=>setFormato({insp:i,pendiente:false})} cola={cola}
+        onEditar={i=>{ setEdicion(i); setVista('editar'); window.scrollTo({top:0}); }} onEliminar={eliminarInspeccion}/>}
       {vista==='admin'&&<AdminKits user={user} kits={kits} areas={areas} showToast={showToast} onVolver={volverLista} onCambio={recargar} onFormato={abrirFormato} onInspeccionar={iniciar}/>}
       {vista==='resultados'&&<Resultados mes={mes} setMes={cambiarMes} kits={kits} insps={insps} hallazgos={hallazgos} cargando={cargando}
         onVolver={volverLista} onFormato={abrirFormato} kitsPorId={kitsPorId} showToast={showToast} onHallazgos={()=>setVista('hallazgos')}/>}
@@ -395,13 +431,19 @@ function PasosForm({paso}:{paso:number}){
   );
 }
 
-function FormInspeccion({kit,user,onCancelar,onEnviar,showToast}:{kit:Kit;user:Profile;onCancelar:()=>void;onEnviar:(i:Inspeccion)=>Promise<void>;showToast:Toast}){
-  const[b,setB]=useState<Borrador>(()=>leerBorrador<Borrador>(kit.id)||{paso:1,fecha:hoyISO(),nombre:user.nombre,proyecto:PROYECTO_NOMBRE,lugar:kit.lugar,elementos:elementosIniciales(kit),idx:0,observaciones:''});
-  const[firma,setFirma]=useState<string|null>(null);
+function FormInspeccion({kit,user,onCancelar,onEnviar,showToast,edicion}:{kit:Kit;user:Profile;onCancelar:()=>void;onEnviar:(i:Inspeccion)=>Promise<void>;showToast:Toast;edicion?:Inspeccion}){
+  // El borrador de una edición se guarda aparte del de una inspección nueva del mismo kit.
+  const claveB=edicion?`ed-${edicion.id}`:kit.id;
+  const[b,setB]=useState<Borrador>(()=>leerBorrador<Borrador>(claveB)||(edicion
+    ?{paso:1,fecha:edicion.fecha,nombre:edicion.nombre_registra,proyecto:edicion.proyecto,lugar:edicion.lugar,elementos:edicion.elementos.map(x=>({...x,observacion:x.observacion||''})),idx:0,observaciones:edicion.observaciones||''}
+    :{paso:1,fecha:hoyISO(),nombre:user.nombre,proyecto:PROYECTO_NOMBRE,lugar:kit.lugar,elementos:elementosIniciales(kit),idx:0,observaciones:''}));
+  const[firma,setFirma]=useState<string|null>(edicion?.firma_inspector||null);
+  const[refirmar,setRefirmar]=useState(!edicion?.firma_inspector);
+  const firmasRevision=!!(edicion?.firma_jefe||edicion?.firma_hse);
   const[enviando,setEnviando]=useState(false);
   const[anim,setAnim]=useState(0);
   const escenario=useRef<HTMLDivElement>(null);
-  useEffect(()=>{ guardarBorrador(kit.id,b); },[kit.id,b]);
+  useEffect(()=>{ guardarBorrador(claveB,b); },[claveB,b]);
   const set=(p:Partial<Borrador>)=>setB(x=>({...x,...p}));
   const e=b.elementos[b.idx]; const def=ELEMENTOS[b.idx];
   const setEl=(p:Partial<ElemInsp>)=>setB(x=>({...x,elementos:x.elementos.map((el,i)=>i===x.idx?{...el,...p}:el)}));
@@ -420,9 +462,9 @@ function FormInspeccion({kit,user,onCancelar,onEnviar,showToast}:{kit:Kit;user:P
     if(!firma){ showToast('err','Falta la firma de quien realiza la inspección'); return; }
     setEnviando(true);
     try{
-      await onEnviar({id:uuid(),kit_id:kit.id,fecha:b.fecha,nombre_registra:b.nombre.trim(),proyecto:b.proyecto.trim(),lugar:b.lugar.trim(),
+      await onEnviar({id:edicion?.id||uuid(),kit_id:kit.id,fecha:b.fecha,nombre_registra:b.nombre.trim(),proyecto:b.proyecto.trim(),lugar:b.lugar.trim(),
         elementos:b.elementos.map(x=>({...x,conclusion:x.estado==='No aplica'?'':x.conclusion,observacion:x.observacion.trim()})),
-        observaciones:b.observaciones.trim()||null,firma_inspector:firma,usuario_id:user.id});
+        observaciones:b.observaciones.trim()||null,firma_inspector:firma,usuario_id:edicion?edicion.usuario_id:user.id,created_at:edicion?.created_at});
     }catch(err){ showToast('err',(err as Error).message); }
     finally{ setEnviando(false); }
   }
@@ -430,7 +472,8 @@ function FormInspeccion({kit,user,onCancelar,onEnviar,showToast}:{kit:Kit;user:P
 
   return(
     <div className="space-y-4">
-      <Encabezado titulo="Inspección Kit Ambiental" sub={`${kit.codigo} · ${b.lugar} · F-AM-517-12`} onVolver={onCancelar} textoVolver="Kits ambientales"/>
+      <Encabezado titulo={edicion?'Editar inspección':'Inspección Kit Ambiental'} sub={`${kit.codigo} · ${b.lugar} · F-AM-517-12`} onVolver={onCancelar} textoVolver={edicion?'Formato diligenciado':'Kits ambientales'}/>
+      {edicion&&<div className="rounded-xl bg-sol-claro border border-[#f2d675] text-sol-osc px-4 py-2.5 text-sm"><b>Estás editando la inspección del {fechaDMY(edicion.fecha)}.</b> Los hallazgos abiertos se ajustan a los cambios; los cerrados no se tocan.{firmasRevision?' Al guardar se borran las firmas del jefe de área y HSE: deben firmar de nuevo.':''}</div>}
       <PasosForm paso={b.paso}/>
       {b.paso===1&&<div className="card p-4 space-y-3 max-w-xl">
         <h2 className="font-bold">1. Datos generales de la inspección al kit</h2>
@@ -476,23 +519,35 @@ function FormInspeccion({kit,user,onCancelar,onEnviar,showToast}:{kit:Kit;user:P
 
       {b.paso===3&&<div className="card p-4 space-y-4 max-w-xl">
         <div className="rounded-xl border border-linea p-3"><b>Resumen</b><p className="text-sm text-suave">{r.Conservar} conservar · {r.Adquirir} adquirir · {r.Cambiar} cambiar · {r['No aplica']} no aplica</p>
-          {(r.Adquirir+r.Cambiar)>0&&<p className="text-[13px] text-alerta mt-1">Se abrirá{r.Adquirir+r.Cambiar>1?'n':''} {r.Adquirir+r.Cambiar} hallazgo{r.Adquirir+r.Cambiar>1?'s':''} en la matriz.</p>}</div>
-        <div><div className="label">Firma de quien realiza la inspección</div><PadFirma onCambio={setFirma}/></div>
+          {!edicion&&(r.Adquirir+r.Cambiar)>0&&<p className="text-[13px] text-alerta mt-1">Se abrirá{r.Adquirir+r.Cambiar>1?'n':''} {r.Adquirir+r.Cambiar} hallazgo{r.Adquirir+r.Cambiar>1?'s':''} en la matriz.</p>}</div>
+        <div><div className="label">Firma de quien realiza la inspección</div>
+          {refirmar?<PadFirma onCambio={setFirma}/>
+            :<div className="rounded-xl border border-linea p-2 flex items-center justify-between gap-3">
+              {firma&&<img src={firma} alt="Firma guardada" className="h-16 max-w-[60%] object-contain"/>}
+              <button type="button" className="text-sm font-semibold text-marca" onClick={()=>{setFirma(null);setRefirmar(true);}}>Firmar de nuevo</button></div>}</div>
         <div><label className="label" htmlFor="k-obs">Observaciones generales</label><textarea id="k-obs" className="input !min-h-[80px]" rows={3} value={b.observaciones} onChange={ev=>set({observaciones:ev.target.value})}/></div>
         <div className="flex gap-2">
           <button className="btn-secondary flex-1" onClick={()=>{set({paso:2});setAnim(a=>a+1);}}>Volver a elementos</button>
-          <button className="btn-sol flex-[2] !min-h-[50px] !text-base" disabled={enviando} onClick={enviar}>{enviando?'Guardando…':'Enviar inspección'}</button>
+          <button className="btn-sol flex-[2] !min-h-[50px] !text-base" disabled={enviando} onClick={enviar}>{enviando?'Guardando…':edicion?'Guardar cambios':'Enviar inspección'}</button>
         </div>
-        <p className="text-xs text-tenue">Sin señal también funciona: queda guardada en el teléfono y se envía sola al volver la conexión.</p>
+        <p className="text-xs text-tenue">{edicion?'Para guardar los cambios de una inspección ya enviada se necesita señal; mientras tanto quedan en el teléfono.':'Sin señal también funciona: queda guardada en el teléfono y se envía sola al volver la conexión.'}</p>
       </div>}
     </div>
   );
 }
 
 // ── 3. Formato diligenciado ────────────────────────────────────────────
-function VistaFormato({insp,pendiente,kit,user,showToast,onVolver,onActualizada,cola}:{
+function VistaFormato({insp,pendiente,kit,user,showToast,onVolver,onActualizada,cola,onEditar,onEliminar}:{
   insp:Inspeccion; pendiente:boolean; kit?:Kit; user:Profile; showToast:Toast; onVolver:()=>void; onActualizada:(i:Inspeccion)=>void; cola:number;
+  onEditar:(i:Inspeccion)=>void; onEliminar:(i:Inspeccion)=>Promise<void>;
 }){
+  const[confirmar,setConfirmar]=useState(false); const[borrando,setBorrando]=useState(false);
+  const modifica=puedeModificar(user,insp);
+  const nHall=resumen(insp.elementos); const hallazgosInsp=nHall.Adquirir+nHall.Cambiar;
+  async function eliminar(){
+    setBorrando(true);
+    try{ await onEliminar(insp); }catch(e){ showToast('err',(e as Error).message); setBorrando(false); }
+  }
   const caja=useRef<HTMLDivElement>(null);
   const[zoom,setZoom]=useState(1);
   const[firmando,setFirmando]=useState<'jefe'|'hse'|null>(null);
@@ -527,6 +582,10 @@ function VistaFormato({insp,pendiente,kit,user,showToast,onVolver,onActualizada,
         <button className="btn-primary" onClick={excel}><Icono nombre="reporte" className="w-5 h-5"/>Descargar Excel</button>
         <button className="btn-sol" onClick={pdf}><Icono nombre="reporte" className="w-5 h-5"/>Descargar PDF</button>
       </div>
+      {modifica&&kit&&<div className="grid grid-cols-2 gap-2 max-w-md">
+        <button className="btn-secondary" onClick={()=>onEditar(insp)}>Editar inspección</button>
+        <button className="btn-secondary !text-alerta" onClick={()=>setConfirmar(true)}>Eliminar</button>
+      </div>}
       <div ref={caja} className="card p-2 overflow-hidden">
         <div style={{zoom}} dangerouslySetInnerHTML={{__html:formatoHTML(insp,LOGO)}}/>
       </div>
@@ -534,6 +593,16 @@ function VistaFormato({insp,pendiente,kit,user,showToast,onVolver,onActualizada,
         {!insp.firma_jefe&&<button className="btn-secondary" onClick={()=>{setFirmando('jefe');setFNombre(user.nombre);}}>Firmar como jefe de área</button>}
         {!insp.firma_hse&&<button className="btn-secondary" onClick={()=>{setFirmando('hse');setFNombre(user.nombre);}}>Firmar como responsable HSE</button>}
       </div>}
+      {confirmar&&<Modal titulo="Eliminar inspección" onCerrar={()=>setConfirmar(false)}>
+        <div className="space-y-3">
+          <p className="text-[15px]">¿Eliminar la inspección de <b>{codigo}</b> del <b>{fechaDMY(insp.fecha)}</b>?</p>
+          <p className="text-sm text-suave">{hallazgosInsp?`También se eliminan los hallazgos que abrió, incluidos los cerrados. `:''}No se puede deshacer.</p>
+          <div className="flex gap-2">
+            <button className="btn-secondary flex-1" onClick={()=>setConfirmar(false)}>Cancelar</button>
+            <button className="btn-primary flex-1 !bg-alerta !border-alerta" disabled={borrando} onClick={eliminar}>{borrando?'Eliminando…':'Sí, eliminar'}</button>
+          </div>
+        </div>
+      </Modal>}
       {firmando&&<Modal titulo={firmando==='jefe'?'Firma del jefe de área':'Firma responsable HSE'} onCerrar={()=>setFirmando(null)}>
         <div className="space-y-3">
           <div><label className="label" htmlFor="f-nom">Nombre</label><input id="f-nom" className="input" value={fNombre} onChange={e=>setFNombre(e.target.value)}/></div>
@@ -660,6 +729,7 @@ function KitDetalle({kit,user,areas,showToast,onVolver,onCambio,onEditar,onForma
 }){
   const[movs,setMovs]=useState<Mov[]>([]); const[ins,setIns]=useState<Inspeccion[]>([]);
   const[qr,setQr]=useState(''); const[trasladar,setTrasladar]=useState(false); const[retirar,setRetirar]=useState(false);
+  const[cargado,setCargado]=useState(false); const[borrarKit,setBorrarKit]=useState(false); const[borrando,setBorrando]=useState(false);
   const edita=puedeInspeccionar(user);
   const[ver,setVer]=useState(0);
   const cargar=()=>setVer(v=>v+1);
@@ -669,13 +739,23 @@ function KitDetalle({kit,user,areas,showToast,onVolver,onCambio,onEditar,onForma
       supabase.from('kit_movimientos').select('*').eq('kit_id',kit.id).lte('created_at',noCacheTs()).order('fecha',{ascending:false}).order('created_at',{ascending:false}),
       supabase.from('inspecciones_kit').select(COLS_INSP).eq('kit_id',kit.id).lte('created_at',noCacheTs()).order('fecha',{ascending:false}),
     ]);
-    if(vivo){ setMovs((m.data||[]) as Mov[]); setIns((i.data||[]) as Inspeccion[]); } })();
+    if(vivo){ setMovs((m.data||[]) as Mov[]); setIns((i.data||[]) as Inspeccion[]); setCargado(!m.error&&!i.error); } })();
     return()=>{ vivo=false; };
   },[kit.id,ver]);
   useEffect(()=>{ QRCode.toDataURL(`${window.location.origin}/?kit=${encodeURIComponent(kit.codigo)}`,{margin:1,width:220}).then(setQr).catch(()=>setQr('')); },[kit.codigo]);
   const area=areas.find(a=>a.id===kit.area_id)?.area_es;
   // Historial: cada ubicación con su periodo y cuántas inspecciones tuvo allí.
   const periodos=movs.map((m,ix)=>{ const hasta=ix>0?movs[ix-1].fecha:null; const n=ins.filter(i=>i.fecha>=m.fecha&&(!hasta||i.fecha<hasta)).length; return {...m,hasta,n}; });
+  // Solo se puede eliminar un kit sin inspecciones (por ejemplo, uno creado para practicar).
+  const eliminable=cargado&&!ins.length&&!leerCola().some(c=>c.kit_id===kit.id)&&puedeEliminarKit(user,kit);
+  async function eliminarKit(){
+    setBorrando(true);
+    const{data,error}=await supabase.from('kits').delete().eq('id',kit.id).select('id');
+    setBorrando(false);
+    if(error){ showToast('err',error.code==='23503'?'Este kit ya tiene inspecciones: no se puede eliminar, solo retirar.':`No se eliminó: ${error.message}`); return; }
+    if(!data?.length){ showToast('err','No tienes permiso para eliminar este kit.'); return; }
+    setBorrarKit(false); showToast('ok',`Kit ${kit.codigo} eliminado`); onCambio(); onVolver();
+  }
   async function reactivar(){
     const{error}=await supabase.from('kits').update({activo:true,retirado_en:null,retiro_motivo:null}).eq('id',kit.id);
     if(error) showToast('err',error.message); else { showToast('ok','Kit reactivado'); onCambio(); }
@@ -694,6 +774,7 @@ function KitDetalle({kit,user,areas,showToast,onVolver,onCambio,onEditar,onForma
             {kit.activo&&<button className="btn-primary" onClick={()=>setTrasladar(true)}>Trasladar kit</button>}
             <button className="btn-secondary" onClick={onEditar}>Editar</button>
             {kit.activo?<button className="btn-secondary !text-alerta" onClick={()=>setRetirar(true)}>Retirar</button>:<button className="btn-secondary" onClick={reactivar}>Reactivar</button>}
+            {eliminable&&<button className="btn-secondary !text-alerta" onClick={()=>setBorrarKit(true)}>Eliminar kit</button>}
           </div>}
         </div>
         <div className="card p-4 text-center">{qr&&<img src={qr} alt={`Código QR de ${kit.codigo}`} className="mx-auto w-40 h-40"/>}
@@ -719,6 +800,16 @@ function KitDetalle({kit,user,areas,showToast,onVolver,onCambio,onEditar,onForma
         </div>
       </section>
       {trasladar&&<Trasladar kit={kit} areas={areas} showToast={showToast} onCerrar={()=>setTrasladar(false)} onGuardado={()=>{setTrasladar(false);onCambio();cargar();}}/>}
+      {borrarKit&&<Modal titulo="Eliminar kit" onCerrar={()=>setBorrarKit(false)}>
+        <div className="space-y-3">
+          <p className="text-[15px]">¿Eliminar el kit <b>{kit.codigo}</b> ({kit.lugar})?</p>
+          <p className="text-sm text-suave">No tiene inspecciones. Se borra también su historial de ubicaciones. No se puede deshacer.</p>
+          <div className="flex gap-2">
+            <button className="btn-secondary flex-1" onClick={()=>setBorrarKit(false)}>Cancelar</button>
+            <button className="btn-primary flex-1 !bg-alerta !border-alerta" disabled={borrando} onClick={eliminarKit}>{borrando?'Eliminando…':'Sí, eliminar'}</button>
+          </div>
+        </div>
+      </Modal>}
       {retirar&&<Retirar kit={kit} showToast={showToast} onCerrar={()=>setRetirar(false)} onGuardado={()=>{setRetirar(false);onCambio();}}/>}
       {editarModal}
     </div>
