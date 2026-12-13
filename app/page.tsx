@@ -5,13 +5,15 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { supabase, type Profile, type UserRole } from '@/lib/supabase';
 import { Icono } from '@/components/Icono';
 import { KitAmbientalModule, GrillaModulos, KitDefs, codigoDeQR } from '@/components/KitAmbiental';
-import { limpiarCopias } from '@/lib/kit/cola';
+import { limpiarCopias, enviarCola as enviarColaKit, pendientesDe as pendientesKit } from '@/lib/kit/cola';
+import { ZodmeModule } from '@/components/Zodme';
+import { limpiarCopiasZodme, enviarCola as enviarColaZodme, pendientesDe as pendientesZodme } from '@/lib/zodme/cola';
 import { ResponsiveContainer, RadialBarChart, RadialBar, PolarAngleAxis, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, BarChart, Bar, PieChart, Pie, Cell, Legend, ComposedChart, ReferenceLine } from 'recharts';
 import * as XLSX from 'xlsx';
 import ExcelJS from 'exceljs';
 
 // ── TIPOS ─────────────────────────────────────────────────────────
-type AppView = 'home'|'especialidad'|'configuracion'|'direccion'|'insp'|'kit'|'planear'|'asistencia'|'reporte'|'aprobacion'|'solicitudes'|'dashboard'|'informes'|'catalogos'|'maquinaria'|'config_act'|'usuarios';
+type AppView = 'home'|'especialidad'|'configuracion'|'direccion'|'insp'|'kit'|'registros'|'zodme'|'planear'|'asistencia'|'reporte'|'aprobacion'|'solicitudes'|'dashboard'|'informes'|'catalogos'|'maquinaria'|'config_act'|'usuarios';
 
 interface EspAct  { id:string; especialidad_es:string; especialidad_en:string; actividad_es:string; actividad_en:string; activo?:boolean; }
 interface Area     { id:string; area_es:string; area_en:string; activo?:boolean; }
@@ -742,10 +744,52 @@ export default function App() {
     setNotifs([]);
   }
 
+  // ── Registros guardados sin señal (ZODME e inspecciones de kit) ─────────
+  // Se envían solos desde cualquier pantalla: al abrir la app, al volver la señal, al volver a la app y cada minuto.
+  const[pendTel,setPendTel]=useState(0);
+  const vistaRef=useRef(view);
+  useEffect(()=>{
+    vistaRef.current=view; if(!profile) return;
+    const t=setTimeout(()=>setPendTel(pendientesZodme(profile.id)+pendientesKit(profile.id)),0);   // al cambiar de pantalla
+    return()=>clearTimeout(t);
+  },[view,profile]);
+  const enviarPendientes=useCallback(async(avisar=false)=>{
+    const uid=profile?.id; if(!uid) return 0;
+    if(!pendientesZodme(uid)&&!pendientesKit(uid)){ setPendTel(0); return 0; }
+    const[z,k]=await Promise.all([enviarColaZodme(),enviarColaKit()]);
+    const quedan=z.pendientes+k.pendientes; setPendTel(quedan);
+    // Dentro de los módulos ZODME y Kit el aviso lo da el propio módulo.
+    if(vistaRef.current!=='zodme'&&vistaRef.current!=='kit'){
+      const partes=[z.enviados?`${z.enviados} ${z.enviados===1?'registro del ZODME':'registros del ZODME'}`:'',k.enviadas?`${k.enviadas} ${k.enviadas===1?'inspección de kit':'inspecciones de kit'}`:''].filter(Boolean);
+      if(z.error||k.error) showToast('err',`Un registro guardado en el teléfono no se pudo enviar: ${z.error||k.error}`);
+      else if(partes.length) showToast('ok',`Ya hay señal: se enviaron ${partes.join(' y ')} guardados en el teléfono`);
+      else if(avisar&&quedan) showToast('info','Sigue sin señal. Se enviarán solos al volver la conexión.');
+    }
+    return quedan;
+  },[profile?.id,showToast]);
+  useEffect(()=>{
+    if(!profile) return;
+    // Pide al teléfono no borrar los datos guardados de la app (los registros sin enviar viven ahí).
+    try{ void navigator.storage?.persist?.(); }catch{}
+    const t0=setTimeout(()=>{ void enviarPendientes(); },1500);
+    const alVolver=()=>{ void enviarPendientes(); };
+    const alMostrar=()=>{ if(document.visibilityState==='visible') void enviarPendientes(); };
+    window.addEventListener('online',alVolver);
+    document.addEventListener('visibilitychange',alMostrar);
+    const t=setInterval(alVolver,60000);
+    return()=>{ clearTimeout(t0); clearInterval(t); window.removeEventListener('online',alVolver); document.removeEventListener('visibilitychange',alMostrar); };
+  },[profile,enviarPendientes]);
+
   async function handleLogout(){
+    // No cerrar sesión con registros sin enviar sin avisar: quedan en el teléfono y se envían
+    // cuando este mismo usuario vuelva a entrar (nunca a nombre de otro).
+    if(profile&&(pendientesZodme(profile.id)||pendientesKit(profile.id))){
+      const quedan=await enviarPendientes();
+      if(quedan&&!window.confirm(`Hay ${quedan} ${quedan===1?'registro guardado':'registros guardados'} en este teléfono que aún no se ${quedan===1?'ha':'han'} enviado porque no hay señal.\n\nNo se pierden: se enviarán cuando vuelvas a entrar con tu usuario y haya señal.\n\n¿Cerrar sesión de todas formas?`)) return;
+    }
     await supabase.auth.signOut();
     try{ localStorage.removeItem(CLAVE_PERFIL); localStorage.removeItem(CLAVE_CATALOGOS); }catch{}
-    limpiarCopias();
+    limpiarCopias(); limpiarCopiasZodme();
     setProfile(null); setCatalogs(null); setView('home');
   }
 
@@ -778,9 +822,14 @@ export default function App() {
       <Header user={u} onLogout={handleLogout} setView={cambiarVista} currentView={view} notifs={notifs} onReadNotifs={marcarLeidas}/>
       <main className="flex-1 p-3 sm:p-5 pb-28 md:pb-5 max-w-7xl mx-auto w-full">
         <RutaActual view={view} espActiva={espActiva} catalogs={catalogs} setView={cambiarVista}/>
+        {pendTel>0&&view!=='zodme'&&view!=='kit'&&<div className="mb-3 rounded-xl bg-sol-claro border border-[#f2d675] text-sol-osc px-4 py-2.5 text-sm flex items-center justify-between gap-3">
+          <span><b>{pendTel} {pendTel===1?'registro guardado':'registros guardados'} en el teléfono, sin enviar.</b> Se envían solos cuando haya señal.</span>
+          <button className="btn-secondary !min-h-[36px] text-xs shrink-0" onClick={()=>{ void enviarPendientes(true); }}>Enviar ahora</button></div>}
         {view==='home'       &&<HomeScreen user={u} setView={cambiarVista} notifs={notifs} catalogs={catalogs} onEntrarEsp={setEspActiva}/>}
         {view==='especialidad'&&<EspecialidadHub user={u} catalogs={catalogs} espId={espActiva} setView={cambiarVista} showToast={showToast}/>}
         {view==='insp'&&<InspeccionesHub setView={cambiarVista}/>}
+        {view==='registros'&&<RegistrosHub setView={cambiarVista}/>}
+        {view==='zodme'&&<ZodmeModule key={espActiva===TODAS?'dir':'amb'} user={u} areas={catalogs?.areas||[]} showToast={showToast} inicial={espActiva===TODAS?'reportes':'dia'}/>}
         {view==='kit'&&<KitAmbientalModule key={espActiva===TODAS?'dir':'amb'} user={u} areas={catalogs?.areas||[]} showToast={showToast}
           inicial={espActiva===TODAS&&!kitQR?'resultados':'lista'} kitInicial={kitQR} onKitInicialUsado={()=>setKitQR('')}/>}
         {view==='planear'    &&canPlanear&&<PlaneacionModule key={espActiva} user={u} catalogs={catalogs} maquinaria={maquinaria} showToast={showToast} readOnly={u.rol==='cliente'} espInicial={espActiva===TODAS?'':espActiva} consolidado={espActiva===TODAS}/>}
@@ -1129,7 +1178,7 @@ function HomeScreen({user,setView,notifs,catalogs,onEntrarEsp}:{
 
 // ── BARRA DE RUTA ─────────────────────────────────────────────────
 // Muestra dónde está el usuario (Forestal · Planeación, Dirección · Informes…) y cómo volver.
-const NOMBRE_VISTA:Partial<Record<AppView,string>>={insp:'Inspecciones',kit:'Inspección Kit Ambiental',planear:'Planeación',asistencia:'Asistencia',reporte:'Reporte del día',dashboard:'Dashboard',informes:'Informes',
+const NOMBRE_VISTA:Partial<Record<AppView,string>>={insp:'Inspecciones',kit:'Inspección Kit Ambiental',registros:'Registros',zodme:'Control ZODME',planear:'Planeación',asistencia:'Asistencia',reporte:'Reporte del día',dashboard:'Dashboard',informes:'Informes',
   aprobacion:'Aprobar',solicitudes:'Solicitudes',maquinaria:'Maquinaria',config_act:'Configurar actividades',catalogos:'Catálogos',usuarios:'Usuarios'};
 function RutaActual({view,espActiva,catalogs,setView}:{view:AppView;espActiva:string;catalogs:Catalogs|null;setView:(v:AppView)=>void}){
   const nombre=NOMBRE_VISTA[view]; if(!nombre) return null;
@@ -1137,6 +1186,7 @@ function RutaActual({view,espActiva,catalogs,setView}:{view:AppView;espActiva:st
   let padre:{texto:string;vista:AppView}|null=null;
   if(deConfig) padre={texto:'Configuración',vista:'configuracion'};
   else if(view==='kit'&&espActiva!==TODAS) padre={texto:'Inspecciones',vista:'insp'};
+  else if(view==='zodme'&&espActiva!==TODAS) padre={texto:'Registros',vista:'registros'};
   else if(espActiva===TODAS) padre={texto:'Dirección',vista:'direccion'};
   else if(espActiva){ const e=catalogs?.especialidades_actividades.find(x=>x.id===espActiva); if(e) padre={texto:e.especialidad_es,vista:'especialidad'}; }
   else if(view==='aprobacion') padre={texto:'Configuración',vista:'configuracion'};
@@ -1186,7 +1236,8 @@ function DireccionHub({user,setView}:{user:Profile;setView:(v:AppView)=>void}){
     {key:'informes',label:'Informes',icono:'reporte',ayuda:'Excel y PDF del proyecto por rango de fechas'},
     {key:'dashboard',label:'Dashboard',icono:'avance',ayuda:'Avance, metas, asistencia, maquinaria e incidentes'},
     {key:'kit',label:'Inspección Kit Ambiental',icono:'check',ayuda:'Resumen o detalle de los kits, inspecciones y hallazgos'},
-  ] as {key:AppView;label:string;icono:string;ayuda:string}[]).filter(t=>t.key==='kit'||ok.has(t.key));
+    {key:'zodme',label:'Control ZODME',icono:'maquina',ayuda:'Viajes y volúmenes por rango de fechas, Excel y PDF del F-AM-502-12'},
+  ] as {key:AppView;label:string;icono:string;ayuda:string}[]).filter(t=>t.key==='kit'||t.key==='zodme'||ok.has(t.key));
   return <MenuFunciones titulo="Dirección" subtitulo="Todo el proyecto, todas las especialidades" icono="avance" oscuro items={items} setView={setView}/>;
 }
 
@@ -1219,7 +1270,7 @@ function AmbientalHub({user,nombre,setView,showToast}:{user:Profile;nombre:strin
       </section>
       <GrillaModulos items={[...items,
         {key:'insp',label:'Inspecciones',icono:'inspecciones',nuevo:true,onClick:()=>setView('insp')},
-        {key:'registros',label:'Registros',icono:'registros',nuevo:true,sub:'Próximamente',onClick:()=>showToast('info','Registros llega en la siguiente etapa: los formatos de registro se agregan uno a uno.')},
+        {key:'registros',label:'Registros',icono:'registros',nuevo:true,onClick:()=>setView('registros')},
       ]}/>
     </div>
   );
@@ -1231,6 +1282,15 @@ function InspeccionesHub({setView}:{setView:(v:AppView)=>void}){
       <KitDefs/>
       <section><h1 className="text-2xl font-bold tracking-tight">Inspecciones</h1><p className="text-[13px] text-suave">Ambiental · los formatos se agregan uno a uno</p></section>
       <GrillaModulos items={[{key:'kit',label:'Inspección Kit Ambiental',sub:'F-AM-517-12',icono:'kit',nuevo:true,onClick:()=>setView('kit')}]}/>
+    </div>
+  );
+}
+
+function RegistrosHub({setView}:{setView:(v:AppView)=>void}){
+  return(
+    <div className="space-y-6 max-w-4xl mx-auto">
+      <section><h1 className="text-2xl font-bold tracking-tight">Registros</h1><p className="text-[13px] text-suave">Ambiental · los formatos se agregan uno a uno</p></section>
+      <GrillaModulos items={[{key:'zodme',label:'Control ZODME',sub:'F-AM-502-12',icono:'zodme',nuevo:true,onClick:()=>setView('zodme')}]}/>
     </div>
   );
 }
