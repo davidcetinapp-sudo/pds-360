@@ -9,14 +9,14 @@ import { Icono } from '@/components/Icono';
 import { Badge, Encabezado, Modal } from '@/components/KitAmbiental';
 import {
   CODIGO_FORMATO, MATERIALES_BASE, formatoPlaca, descargarExcel, excelFormato, fechaDMY, fmtM3, hojaFormatoHTML, hora12, horaHM,
-  imprimirFormato, nombreArchivo, ordenar, ANCHO_HOJA_PX, type MaterialZodme, type MovZodme, type Movimiento,
+  imprimirFormato, nombreArchivo, ordenar, ANCHO_HOJA_PX, type MaterialZodme, type MovZodme, type Movimiento, type VehiculoZodme,
 } from '@/lib/zodme/formato';
-import { encolar, enviarCola, esErrorDeRed, fila, guardarMateriales, guardarRecientes, leerCola, leerMateriales, leerRecientes, quitarDeCola } from '@/lib/zodme/cola';
+import { encolar, enviarCola, esErrorDeRed, fila, guardarMateriales, guardarRecientes, guardarVehiculos, leerCola, leerMateriales, leerRecientes, leerVehiculos, quitarDeCola } from '@/lib/zodme/cola';
 import { PROYECTO_NOMBRE } from '@/lib/proyecto';
 
 type Toast=(k:'ok'|'err'|'info',m:string)=>void;
 interface AreaMin{ id:string; area_es:string }
-export type VistaZodme='dia'|'form'|'reportes';
+export type VistaZodme='dia'|'form'|'reportes'|'vehiculos';
 
 const COLOR_ENTRADA='#1f5fae', COLOR_SALIDA='#d98a00';   // validados para daltonismo (ΔE 29,5)
 const iso=(d:Date)=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
@@ -71,6 +71,52 @@ export function ZodmeModule({user,areas,showToast,inicial='dia'}:{user:Profile;a
       .then(({data,error})=>{ if(!vivo||error||!data?.length) return; setMateriales(data as MaterialZodme[]); guardarMateriales(data as MaterialZodme[]); });
     return()=>{ vivo=false; };
   },[]);
+  // Listado de vehículos: placa → conductor y volumen. Copia en el teléfono para usarlo sin señal.
+  const[vehiculos,setVehiculos]=useState<VehiculoZodme[]>(()=>typeof window!=='undefined'?leerVehiculos():[]);
+  const cargarVehiculos=useCallback(async()=>{
+    const{data,error}=await supabase.from('zodme_vehiculos').select('id,placa,conductor,volumen_m3,activo').eq('activo',true).order('placa');
+    if(error||!data) return;
+    setVehiculos(data as VehiculoZodme[]); guardarVehiculos(data as VehiculoZodme[]);
+  },[]);
+  useEffect(()=>{ const t=setTimeout(()=>{ void cargarVehiculos(); },0); return()=>clearTimeout(t); },[cargarVehiculos]);
+  /** Crea o actualiza un vehículo. Lanza error con un mensaje claro. */
+  async function guardarVehiculo(v:{id?:string;placa:string;conductor:string|null;volumen_m3:number|null}):Promise<VehiculoZodme>{
+    const placa=normPlaca(v.placa);
+    const dup=vehiculos.find(x=>x.id!==v.id&&normPlaca(x.placa)===placa);
+    if(dup) throw new Error(`La placa ${placa} ya está en el listado.`);
+    const datos={placa,conductor:v.conductor,volumen_m3:v.volumen_m3};
+    const q=v.id?supabase.from('zodme_vehiculos').update(datos).eq('id',v.id):supabase.from('zodme_vehiculos').insert(datos);
+    const{data,error}=await q.select('id,placa,conductor,volumen_m3,activo');
+    if(error){
+      if(esErrorDeRed(error)) throw new Error('Se necesita señal para guardar el vehículo.');
+      if(error.code==='23505') throw new Error(`La placa ${placa} ya está en el listado.`);
+      throw new Error(`No se guardó el vehículo: ${error.message}`);
+    }
+    if(!data?.length) throw new Error('No tienes permiso para cambiar el listado de vehículos.');
+    const g=data[0] as VehiculoZodme;
+    setVehiculos(l=>{ const n=[...l.filter(x=>x.id!==g.id),g].sort((a,b)=>a.placa.localeCompare(b.placa)); guardarVehiculos(n); return n; });
+    return g;
+  }
+  async function quitarVehiculo(v:VehiculoZodme){
+    const{data,error}=await supabase.from('zodme_vehiculos').delete().eq('id',v.id).select('id');
+    if(error) throw new Error(esErrorDeRed(error)?'Se necesita señal para quitar el vehículo.':`No se quitó: ${error.message}`);
+    if(!data?.length) throw new Error('Solo un líder o un administrador puede quitar vehículos.');
+    setVehiculos(l=>{ const n=l.filter(x=>x.id!==v.id); guardarVehiculos(n); return n; });
+    showToast('ok',`${v.placa} quitado del listado`);
+  }
+  /** Al guardar un movimiento: agrega la placa nueva al listado o actualiza el conductor habitual. Sin señal no estorba. */
+  async function recordarVehiculo(m:MovZodme, actualizarConductor:boolean){
+    if(!m.placa) return;
+    const v=vehiculos.find(x=>normPlaca(x.placa)===normPlaca(m.placa));
+    try{
+      if(!v) await guardarVehiculo({placa:m.placa,conductor:m.conductor,volumen_m3:m.volumen_m3});
+      else if(actualizarConductor&&m.conductor&&m.conductor!==v.conductor){
+        await guardarVehiculo({id:v.id,placa:v.placa,conductor:m.conductor,volumen_m3:v.volumen_m3});
+        showToast('info',`${v.placa}: ahora el conductor es ${m.conductor}`);
+      }
+    }catch{ /* sin señal o sin permiso: el movimiento ya quedó guardado */ }
+  }
+
   async function agregarMaterial(nombre:string, movimiento:Movimiento):Promise<MaterialZodme>{
     const ya=materiales.find(m=>m.nombre.trim().toLowerCase()===nombre.toLowerCase());
     if(ya) return ya;
@@ -168,20 +214,23 @@ export function ZodmeModule({user,areas,showToast,inicial='dia'}:{user:Profile;a
         <button className="btn-secondary !min-h-[36px] text-xs shrink-0" onClick={()=>sincronizar(true)}>Enviar ahora</button></div>}
 
       {vista==='dia'&&<VistaDia user={user} dia={dia} setDia={cambiarDia} movs={delDia} pendientes={pendientes} cargando={cargando}
-        onNuevo={abrirNuevo} onAbrir={m=>{ setEditando(m); setVista('form'); window.scrollTo({top:0}); }} onReportes={()=>{ setVista('reportes'); window.scrollTo({top:0}); }}/>}
+        onNuevo={abrirNuevo} onAbrir={m=>{ setEditando(m); setVista('form'); window.scrollTo({top:0}); }} onReportes={()=>{ setVista('reportes'); window.scrollTo({top:0}); }}
+        onVehiculos={()=>{ setVista('vehiculos'); window.scrollTo({top:0}); }}/>}
       {vista==='form'&&<FormMovimiento key={editando?.id||`nuevo-${nuevoTipo}`} user={user} areas={areas} recientes={recientes} tipoInicial={nuevoTipo}
-        materiales={materiales} onAgregarMaterial={agregarMaterial}
+        materiales={materiales} onAgregarMaterial={agregarMaterial} vehiculos={vehiculos} onRecordarVehiculo={recordarVehiculo}
         edicion={editando} soloLectura={!!editando&&!puedeModificar(user,editando)} showToast={showToast}
         onVolver={volver} onGuardarNuevo={guardarNuevo} onGuardarEdicion={async m=>{ await guardarEdicion(m); volver(); }} onEliminar={async m=>{ await eliminar(m); volver(); }}/>}
+      {vista==='vehiculos'&&<Vehiculos user={user} vehiculos={vehiculos} recientes={recientes} onGuardar={guardarVehiculo} onQuitar={quitarVehiculo}
+        onRecargar={cargarVehiculos} showToast={showToast} onVolver={volver}/>}
       {vista==='reportes'&&<Reportes user={user} showToast={showToast} onVolver={inicial==='reportes'?undefined:volver}/>}
     </div>
   );
 }
 
 // ── 1. El día ──────────────────────────────────────────────────────────
-function VistaDia({user,dia,setDia,movs,pendientes,cargando,onNuevo,onAbrir,onReportes}:{
+function VistaDia({user,dia,setDia,movs,pendientes,cargando,onNuevo,onAbrir,onReportes,onVehiculos}:{
   user:Profile; dia:string; setDia:(d:string)=>void; movs:MovZodme[]; pendientes:MovZodme[]; cargando:boolean;
-  onNuevo:(t:Movimiento)=>void; onAbrir:(m:MovZodme)=>void; onReportes:()=>void;
+  onNuevo:(t:Movimiento)=>void; onAbrir:(m:MovZodme)=>void; onReportes:()=>void; onVehiculos:()=>void;
 }){
   const ent=movs.filter(m=>m.movimiento==='entrada'), sal=movs.filter(m=>m.movimiento==='salida');
   const m3=(l:MovZodme[])=>l.reduce((a,m)=>a+(+(m.volumen_m3||0)),0);
@@ -190,7 +239,9 @@ function VistaDia({user,dia,setDia,movs,pendientes,cargando,onNuevo,onAbrir,onRe
   return(
     <div className="space-y-4">
       <Encabezado titulo="Control de movimientos del ZODME" sub={`Registros · ${CODIGO_FORMATO}`}
-        derecha={<button className="btn-secondary !min-h-[40px]" onClick={onReportes}><Icono nombre="avance" className="w-5 h-5"/>Reportes y descargas</button>}/>
+        derecha={<div className="flex flex-wrap gap-2">
+          <button className="btn-secondary !min-h-[40px]" onClick={onVehiculos}><Icono nombre="maquina" className="w-5 h-5"/>Vehículos</button>
+          <button className="btn-secondary !min-h-[40px]" onClick={onReportes}><Icono nombre="avance" className="w-5 h-5"/>Reportes y descargas</button></div>}/>
       <div className="flex items-center gap-2">
         <button className="btn-secondary !min-h-[40px] !px-3" aria-label="Día anterior" onClick={()=>setDia(sumarDias(dia,-1))}><Icono nombre="atras" className="w-5 h-5"/></button>
         <input type="date" className="input !min-h-[40px] max-w-[180px]" value={dia} max={hoyISO()} onChange={e=>e.target.value&&setDia(e.target.value)} aria-label="Día"/>
@@ -238,13 +289,127 @@ function Tile({titulo,valor,detalle,color}:{titulo:string;valor:string|number;de
   );
 }
 
+// ── Elegir vehículo: listado con búsqueda; los más usados primero ─────
+const sinEsp=(t:string)=>t.toUpperCase().replace(/[\s\-.]+/g,'');
+const sinTildes=(t:string)=>t.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+function ordenarPorUso(vehiculos:VehiculoZodme[], recientes:MovZodme[]){
+  const uso=new Map<string,number>();
+  for(const m of recientes){ const p=normPlaca(m.placa); if(p) uso.set(p,(uso.get(p)||0)+1); }
+  return [...vehiculos].sort((a,b)=>(uso.get(normPlaca(b.placa))||0)-(uso.get(normPlaca(a.placa))||0)||a.placa.localeCompare(b.placa));
+}
+function filtrarVeh(l:VehiculoZodme[], q:string){
+  const t=q.trim(); if(!t) return l;
+  const p=sinEsp(t), n=sinTildes(t);
+  return l.filter(v=>sinEsp(v.placa).includes(p)||sinTildes(v.conductor||'').includes(n));
+}
+
+function SelectorVehiculo({vehiculos,recientes,actual,onElegir,onCerrar}:{
+  vehiculos:VehiculoZodme[]; recientes:MovZodme[]; actual:string; onElegir:(placa:string)=>void; onCerrar:()=>void;
+}){
+  const[q,setQ]=useState('');
+  const ordenados=useMemo(()=>ordenarPorUso(vehiculos,recientes),[vehiculos,recientes]);
+  const lista=filtrarVeh(ordenados,q);
+  const placaNueva=normPlaca(q);
+  const esPlaca=/^[A-Z]{3} \d{2,3}[A-Z]?$/.test(placaNueva)||/^[A-Z0-9]{5,7}$/.test(sinEsp(q));
+  const yaExiste=vehiculos.some(v=>normPlaca(v.placa)===placaNueva);
+  return(
+    <Modal titulo="Elegir vehículo" onCerrar={onCerrar}>
+      <div className="space-y-3">
+        <input className="input !text-lg tracking-wide" autoFocus aria-label="Buscar placa o conductor" placeholder="Buscar placa o conductor" value={q}
+          onChange={e=>setQ(e.target.value)} onKeyDown={e=>{ if(e.key==='Enter'){ e.preventDefault(); if(lista.length===1) onElegir(lista[0].placa); else if(esPlaca&&!yaExiste) onElegir(placaNueva); } }}/>
+        {esPlaca&&!yaExiste&&<button type="button" className="w-full rounded-xl border-2 border-dashed border-marca text-marca font-bold p-3 text-left"
+          onClick={()=>onElegir(placaNueva)}>+ Usar placa nueva <span className="tracking-widest">{placaNueva}</span>
+          <span className="block text-[12.5px] font-medium text-suave">Se agrega al listado al guardar el registro.</span></button>}
+        <div className="divide-y divide-linea -mx-1 max-h-[55vh] overflow-y-auto">
+          {lista.map(v=>(
+            <button key={v.id} type="button" onClick={()=>onElegir(v.placa)}
+              className={`w-full px-2 py-3 flex items-center gap-3 text-left rounded-lg hover:bg-fondo ${normPlaca(actual)===normPlaca(v.placa)?'bg-fondo':''}`}>
+              <b className="text-[17px] tracking-widest w-[92px] shrink-0">{v.placa}</b>
+              <span className="flex-1 min-w-0 text-[14px] truncate">{v.conductor||<span className="text-tenue">Sin conductor</span>}</span>
+              {v.volumen_m3!==null&&v.volumen_m3!==undefined&&<span className="text-[13px] text-suave tabular-nums shrink-0">{fmtM3(v.volumen_m3)} m³</span>}
+            </button>))}
+          {!lista.length&&<p className="text-sm text-suave p-3">{vehiculos.length?'Ningún vehículo coincide.':'Aún no hay vehículos en el listado.'} {esPlaca?'Usa el botón de arriba para la placa nueva.':'Escribe la placa completa para agregarla.'}</p>}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+// ── Listado de vehículos: agregar, cambiar conductor, quitar ──────────
+function Vehiculos({user,vehiculos,recientes,onGuardar,onQuitar,onRecargar,showToast,onVolver}:{
+  user:Profile; vehiculos:VehiculoZodme[]; recientes:MovZodme[]; showToast:Toast; onVolver:()=>void; onRecargar:()=>Promise<void>;
+  onGuardar:(v:{id?:string;placa:string;conductor:string|null;volumen_m3:number|null})=>Promise<VehiculoZodme>; onQuitar:(v:VehiculoZodme)=>Promise<void>;
+}){
+  const[q,setQ]=useState('');
+  const[edit,setEdit]=useState<{id?:string;placa:string;conductor:string;volumen:string}|null>(null);
+  const[original,setOriginal]=useState<VehiculoZodme|null>(null);
+  const[ocupado,setOcupado]=useState(false);
+  const[confirmarQuitar,setConfirmarQuitar]=useState(false);
+  useEffect(()=>{ void onRecargar(); },[onRecargar]);
+  const ordenados=useMemo(()=>ordenarPorUso(vehiculos,recientes),[vehiculos,recientes]);
+  const viajes=useMemo(()=>{ const c=new Map<string,number>(); for(const m of recientes){ const p=normPlaca(m.placa); if(p) c.set(p,(c.get(p)||0)+1); } return c; },[recientes]);
+  const lista=filtrarVeh(ordenados,q);
+  const puede=puedeRegistrar(user), puedeQuitar=['admin','lider'].includes(user.rol);
+  const abrir=(v:VehiculoZodme|null)=>{ setOriginal(v); setConfirmarQuitar(false);
+    setEdit(v?{id:v.id,placa:v.placa,conductor:v.conductor||'',volumen:v.volumen_m3===null||v.volumen_m3===undefined?'':String(v.volumen_m3)}:{placa:'',conductor:'',volumen:''}); };
+  async function guardar(){
+    if(!edit) return;
+    const placa=normPlaca(edit.placa);
+    if(!/^[A-Z0-9 ]{5,8}$/.test(placa)){ showToast('err','Escribe una placa válida, por ejemplo ABC 123'); return; }
+    const vol=edit.volumen.trim()===''?null:Number(edit.volumen.replace(',','.'));
+    if(vol!==null&&(Number.isNaN(vol)||vol<0)){ showToast('err','El volumen debe ser un número, por ejemplo 15'); return; }
+    setOcupado(true);
+    try{ await onGuardar({id:edit.id,placa,conductor:edit.conductor.trim()||null,volumen_m3:vol}); showToast('ok',edit.id?`${placa} actualizado`:`${placa} agregado al listado`); setEdit(null); }
+    catch(e){ showToast('err',(e as Error).message); }
+    finally{ setOcupado(false); }
+  }
+  return(
+    <div className="space-y-4">
+      <Encabezado titulo="Vehículos" sub={`Control ZODME · ${vehiculos.length} en el listado`} onVolver={onVolver} textoVolver="Movimientos del día"
+        derecha={puede?<button className="btn-primary !min-h-[40px]" onClick={()=>abrir(null)}>+ Agregar vehículo</button>:undefined}/>
+      <p className="text-[13px] text-suave">Al registrar un movimiento se elige la placa de este listado y el conductor y el volumen se llenan solos. Si cambia el conductor de un vehículo, cámbialo aquí o directamente al registrar.</p>
+      <input className="input" aria-label="Buscar vehículo" placeholder="Buscar placa o conductor" value={q} onChange={e=>setQ(e.target.value)}/>
+      <div className="card divide-y divide-linea">
+        {lista.map(v=>(
+          <button key={v.id} type="button" className="w-full p-3 flex items-center gap-3 text-left hover:bg-fondo" onClick={()=>abrir(v)}>
+            <b className="text-[16px] tracking-widest w-[92px] shrink-0">{v.placa}</b>
+            <span className="flex-1 min-w-0"><span className="block text-[14px] truncate">{v.conductor||<span className="text-tenue">Sin conductor</span>}</span>
+              <span className="block text-[12px] text-suave">{v.volumen_m3!==null&&v.volumen_m3!==undefined?`${fmtM3(v.volumen_m3)} m³ por viaje`:'Sin volumen'}{viajes.get(normPlaca(v.placa))?` · ${viajes.get(normPlaca(v.placa))} viajes recientes`:''}</span></span>
+            <Icono nombre="adelante" className="w-4 h-4 text-tenue shrink-0"/>
+          </button>))}
+        {!lista.length&&<p className="p-4 text-sm text-suave">{vehiculos.length?'Ningún vehículo coincide.':'Aún no hay vehículos. Agrega el primero.'}</p>}
+      </div>
+      {edit&&<Modal titulo={edit.id?`Vehículo ${original?.placa||''}`:'Agregar vehículo'} onCerrar={()=>setEdit(null)}>
+        {confirmarQuitar&&original
+          ?<div className="space-y-3">
+              <p className="text-[15px]">¿Quitar <b>{original.placa}</b> del listado? Los registros que ya tiene no se borran.</p>
+              <div className="flex gap-2"><button className="btn-secondary flex-1" onClick={()=>setConfirmarQuitar(false)}>Cancelar</button>
+                <button className="btn-primary flex-1 !bg-alerta !border-alerta" disabled={ocupado} onClick={async()=>{ setOcupado(true); try{ await onQuitar(original); setEdit(null); }catch(e){ showToast('err',(e as Error).message); }finally{ setOcupado(false); } }}>{ocupado?'Quitando…':'Sí, quitar'}</button></div>
+            </div>
+          :<div className="space-y-3">
+              <div><label className="label" htmlFor="v-placa">Placa</label><input id="v-placa" className="input !text-lg !font-bold tracking-widest uppercase" disabled={!puede||ocupado} value={edit.placa} placeholder="ABC 123"
+                onChange={e=>setEdit({...edit,placa:e.target.value.toUpperCase()})} onBlur={e=>setEdit({...edit,placa:normPlaca(e.target.value)})}/></div>
+              <div><label className="label" htmlFor="v-cond">Conductor</label><input id="v-cond" className="input" disabled={!puede||ocupado} value={edit.conductor} onChange={e=>setEdit({...edit,conductor:e.target.value})}/></div>
+              <div><label className="label" htmlFor="v-vol">Volumen por viaje (m³)</label><input id="v-vol" className="input tabular-nums" inputMode="decimal" disabled={!puede||ocupado} value={edit.volumen} placeholder="15"
+                onChange={e=>setEdit({...edit,volumen:e.target.value.replace(/[^\d.,]/g,'')})}/></div>
+              {puede?<div className="flex gap-2">
+                {edit.id&&puedeQuitar&&<button className="btn-secondary !text-alerta" disabled={ocupado} onClick={()=>setConfirmarQuitar(true)}>Quitar</button>}
+                <button className="btn-primary flex-1" disabled={ocupado} onClick={guardar}>{ocupado?'Guardando…':edit.id?'Guardar cambios':'Agregar'}</button></div>
+                :<p className="text-xs text-tenue">Solo quien registra movimientos puede cambiar el listado.</p>}
+            </div>}
+      </Modal>}
+    </div>
+  );
+}
+
 // ── 2. Registrar / editar un movimiento ────────────────────────────────
 interface Campos{ movimiento:Movimiento; fecha:string; hora:string; placa:string; conductor:string; origen:string; destino:string;
   tipo_material:string; volumen:string; celda:string; responsable:string; observaciones:string }
 
-function FormMovimiento({user,areas,recientes,tipoInicial,materiales,onAgregarMaterial,edicion,soloLectura,showToast,onVolver,onGuardarNuevo,onGuardarEdicion,onEliminar}:{
+function FormMovimiento({user,areas,recientes,tipoInicial,materiales,onAgregarMaterial,vehiculos,onRecordarVehiculo,edicion,soloLectura,showToast,onVolver,onGuardarNuevo,onGuardarEdicion,onEliminar}:{
   user:Profile; areas:AreaMin[]; recientes:MovZodme[]; tipoInicial:Movimiento; edicion:MovZodme|null; soloLectura:boolean; showToast:Toast;
   materiales:MaterialZodme[]; onAgregarMaterial:(nombre:string,mov:Movimiento)=>Promise<MaterialZodme>;
+  vehiculos:VehiculoZodme[]; onRecordarVehiculo:(m:MovZodme,actualizarConductor:boolean)=>Promise<void>;
   onVolver:()=>void; onGuardarNuevo:(m:MovZodme)=>Promise<void>; onGuardarEdicion:(m:MovZodme)=>Promise<void>; onEliminar:(m:MovZodme)=>Promise<void>;
 }){
   const inicial=():Campos=>edicion
@@ -272,17 +437,25 @@ function FormMovimiento({user,areas,recientes,tipoInicial,materiales,onAgregarMa
   }
 
   const sug=useMemo(()=>({
-    placas:frecuentes(recientes.map(m=>m.placa)),
     conductores:frecuentes(recientes.map(m=>m.conductor)),
     origenes:frecuentes(recientes.map(m=>m.origen),areas.map(a=>a.area_es)),
     destinos:frecuentes(recientes.map(m=>m.destino)),
     celdas:frecuentes(recientes.map(m=>m.celda)),
   }),[recientes,areas]);
-  // Último registro de esta placa: trae conductor y volumen habitual.
+  // Placa: se elige del listado de vehículos y trae conductor y volumen.
+  const[elegirVeh,setElegirVeh]=useState(false);
+  const[editarResp,setEditarResp]=useState(false);
+  const vehActual=useMemo(()=>{ const p=normPlaca(c.placa); return p?vehiculos.find(v=>normPlaca(v.placa)===p):undefined; },[c.placa,vehiculos]);
   const ultimoDePlaca=useMemo(()=>{ const p=normPlaca(c.placa); return p?recientes.find(m=>normPlaca(m.placa)===p):undefined; },[c.placa,recientes]);
-  const elegirPlaca=(v:string)=>{
-    const p=normPlaca(v); const u=p?recientes.find(m=>normPlaca(m.placa)===p):undefined;
-    setC(x=>({...x,placa:p,...(u&&!x.conductor?{conductor:u.conductor||''}:{}),...(u&&!x.volumen&&u.volumen_m3!==null&&u.volumen_m3!==undefined?{volumen:String(u.volumen_m3)}:{})}));
+  const cambioConductor=!!vehActual&&!!c.conductor.trim()&&c.conductor.trim()!==(vehActual.conductor||'');
+  const[recordarConductor,setRecordarConductor]=useState(true);
+  const elegirPlaca=(placa:string)=>{
+    const p=normPlaca(placa);
+    const v=p?vehiculos.find(x=>normPlaca(x.placa)===p):undefined;
+    const u=!v&&p?recientes.find(m=>normPlaca(m.placa)===p):undefined;   // placa sin listado: lo del último viaje
+    const cond=v?.conductor??u?.conductor??null, vol=v?.volumen_m3??u?.volumen_m3??null;
+    setC(x=>({...x,placa:p,conductor:cond||'',...(vol!==null&&vol!==undefined&&(!x.volumen||!edicion)?{volumen:String(vol).replace('.',',')}:{})}));
+    setRecordarConductor(true); setElegirVeh(false);
   };
 
   function armar():MovZodme|null{
@@ -298,11 +471,13 @@ function FormMovimiento({user,areas,recientes,tipoInicial,materiales,onAgregarMa
       usuario_id:edicion?edicion.usuario_id:user.id,created_at:edicion?.created_at};
   }
   async function guardar(otro:boolean){
+    if(elegirVeh) return;
     const m=armar(); if(!m) return;
     setGuardando(true);
     try{
-      if(edicion){ await onGuardarEdicion(m); return; }
+      if(edicion){ await onGuardarEdicion(m); void onRecordarVehiculo(m,cambioConductor&&recordarConductor); return; }
       await onGuardarNuevo(m);
+      void onRecordarVehiculo(m,cambioConductor&&recordarConductor);
       if(otro){ // Siguiente carro: se conservan origen, destino, material, celda y responsable.
         setC(x=>({...x,placa:'',conductor:'',volumen:'',observaciones:'',hora:horaAhora()}));
         window.scrollTo({top:0,behavior:'smooth'});
@@ -333,13 +508,17 @@ function FormMovimiento({user,areas,recientes,tipoInicial,materiales,onAgregarMa
           <div><label className="label" htmlFor="z-hora">Hora</label><input id="z-hora" type="time" className="input" disabled={dis} value={c.hora} onChange={e=>set({hora:e.target.value})}/></div>
         </div>
         <div className="grid grid-cols-2 gap-2">
-          <div><label className="label" htmlFor="z-placa">Placa</label>
-            <input id="z-placa" className="input !text-lg !font-bold tracking-widest uppercase" list="z-l-placas" autoComplete="off" disabled={dis} value={c.placa} placeholder="ABC123"
-              onChange={e=>set({placa:e.target.value.toUpperCase()})} onBlur={e=>elegirPlaca(e.target.value)}/>{lista('z-l-placas',sug.placas)}</div>
+          <div><span className="label" id="z-placa-l">Placa</span>
+            <button id="z-placa" type="button" aria-labelledby="z-placa-l" disabled={dis} onClick={()=>setElegirVeh(true)}
+              className="input !text-lg !font-bold tracking-widest text-left flex items-center justify-between gap-1">
+              <span className={c.placa?'':'text-tenue font-medium tracking-normal !text-base'}>{c.placa||'Elegir…'}</span><span aria-hidden="true" className="text-suave text-sm">▾</span></button></div>
           <div><label className="label" htmlFor="z-cond">Conductor</label>
             <input id="z-cond" className="input" list="z-l-cond" autoComplete="off" disabled={dis} value={c.conductor} onChange={e=>set({conductor:e.target.value})}/>{lista('z-l-cond',sug.conductores)}</div>
         </div>
-        {ultimoDePlaca&&!edicion&&<p className="text-[12.5px] text-suave -mt-1">Último registro de {normPlaca(ultimoDePlaca.placa)}: {fechaDMY(ultimoDePlaca.fecha)} · {fmtM3(ultimoDePlaca.volumen_m3)} m³{ultimoDePlaca.tipo_material?` · ${ultimoDePlaca.tipo_material}`:''}</p>}
+        {cambioConductor&&!dis&&<label className="flex items-start gap-2 text-[13px] -mt-1 cursor-pointer">
+          <input type="checkbox" className="mt-0.5 w-4 h-4" checked={recordarConductor} onChange={e=>setRecordarConductor(e.target.checked)}/>
+          <span>Dejar a <b>{c.conductor.trim()}</b> como conductor de {vehActual?.placa} (antes: {vehActual?.conductor||'sin conductor'})</span></label>}
+        {ultimoDePlaca&&!edicion&&!elegirVeh&&<p className="text-[12.5px] text-suave -mt-1">Último registro de {normPlaca(ultimoDePlaca.placa)}: {fechaDMY(ultimoDePlaca.fecha)} · {fmtM3(ultimoDePlaca.volumen_m3)} m³{ultimoDePlaca.tipo_material?` · ${ultimoDePlaca.tipo_material}`:''}</p>}
         <div><label className="label" htmlFor="z-ori">Origen <span className="font-normal text-suave">(frente de obra / polígono / circuito)</span></label>
           <input id="z-ori" className="input" list="z-l-ori" autoComplete="off" disabled={dis} value={c.origen} onChange={e=>set({origen:e.target.value})}/>{lista('z-l-ori',sug.origenes)}</div>
         <div><label className="label" htmlFor="z-des">Destino <span className="font-normal text-suave">(disposición final)</span></label>
@@ -372,7 +551,11 @@ function FormMovimiento({user,areas,recientes,tipoInicial,materiales,onAgregarMa
           <div><label className="label" htmlFor="z-cel">Celda / Sector ZODME</label>
             <input id="z-cel" className="input" list="z-l-cel" autoComplete="off" disabled={dis} value={c.celda} onChange={e=>set({celda:e.target.value})}/>{lista('z-l-cel',sug.celdas)}</div>
         </div>
-        <div><label className="label" htmlFor="z-resp">Responsable</label><input id="z-resp" className="input" disabled={dis} value={c.responsable} onChange={e=>set({responsable:e.target.value})}/></div>
+        {editarResp
+          ?<div><label className="label" htmlFor="z-resp">Responsable</label><input id="z-resp" className="input" autoFocus disabled={dis} value={c.responsable} onChange={e=>set({responsable:e.target.value})}/></div>
+          :<div className="flex items-center justify-between gap-2 rounded-xl bg-fondo px-3 py-2.5 text-[14px]">
+            <span><span className="text-suave">Responsable:</span> <b>{c.responsable||'—'}</b></span>
+            {!dis&&<button type="button" className="text-marca font-semibold text-[13px]" onClick={()=>setEditarResp(true)}>Cambiar</button>}</div>}
         <div><label className="label" htmlFor="z-obs">Observaciones</label><textarea id="z-obs" className="input !min-h-[64px]" rows={2} disabled={dis} value={c.observaciones} onChange={e=>set({observaciones:e.target.value})}/></div>
 
         {!soloLectura&&(edicion
@@ -387,6 +570,7 @@ function FormMovimiento({user,areas,recientes,tipoInicial,materiales,onAgregarMa
         {!edicion&&<p className="text-xs text-tenue">«Guardar y registrar otro» deja listos el origen, destino, material y celda para el siguiente carro. Sin señal también funciona.</p>}
         {soloLectura&&<p className="text-xs text-tenue">Solo quien lo registró, un líder o un administrador puede cambiarlo.</p>}
       </div>
+      {elegirVeh&&<SelectorVehiculo vehiculos={vehiculos} recientes={recientes} actual={c.placa} onElegir={elegirPlaca} onCerrar={()=>setElegirVeh(false)}/>}
       {confirmar&&edicion&&<Modal titulo="Eliminar registro" onCerrar={()=>setConfirmar(false)}>
         <div className="space-y-3">
           <p className="text-[15px]">¿Eliminar la {edicion.movimiento} de <b>{edicion.placa||'sin placa'}</b> del <b>{fechaDMY(edicion.fecha)}</b> a las <b>{hora12(edicion.hora)}</b>?</p>

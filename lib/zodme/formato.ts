@@ -19,6 +19,8 @@ export const LOGO='/formatos/logo-powerchina.jpeg';
 
 /** Material del catálogo (tabla zodme_materiales). Al elegirlo marca solo el movimiento. */
 export interface MaterialZodme{ id?:string; nombre:string; movimiento:Movimiento|null; activo?:boolean; orden?:number }
+/** Vehículo del listado (tabla zodme_vehiculos): al elegir la placa trae conductor y volumen. */
+export interface VehiculoZodme{ id:string; placa:string; conductor:string|null; volumen_m3:number|null; activo?:boolean }
 /** Catálogo base, por si aún no se ha podido leer la tabla (sin señal la primera vez). */
 export const MATERIALES_BASE:MaterialZodme[]=[
   {nombre:'Descapote',movimiento:'entrada'},{nombre:'Excavación',movimiento:'salida'},{nombre:'Residuos vegetales',movimiento:'entrada'},

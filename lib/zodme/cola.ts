@@ -1,11 +1,12 @@
 // Registro ZODME sin señal: los movimientos nuevos se guardan en el teléfono y se envían al volver la conexión.
 // El id lo genera el teléfono, así que un reenvío nunca duplica (si ya existe, se da por enviado).
 import { supabase } from '@/lib/supabase';
-import type { MaterialZodme, MovZodme } from './formato';
+import type { MaterialZodme, MovZodme, VehiculoZodme } from './formato';
 
 const CLAVE_COLA='pds360:zodme:cola';
 const CLAVE_RECIENTES='pds360:zodme:recientes';
 const CLAVE_MATERIALES='pds360:zodme:materiales';
+const CLAVE_VEHICULOS='pds360:zodme:vehiculos';
 
 function leer<T>(k:string, def:T):T{ try{ const v=localStorage.getItem(k); return v?JSON.parse(v) as T:def; }catch{ return def; } }
 function escribir(k:string, v:unknown){
@@ -47,4 +48,7 @@ export function leerRecientes():MovZodme[]{ return leer<MovZodme[]>(CLAVE_RECIEN
 /** Catálogo de materiales guardado en el teléfono, para usarlo sin señal. */
 export function guardarMateriales(l:MaterialZodme[]){ try{ escribir(CLAVE_MATERIALES, l); }catch{} }
 export function leerMateriales():MaterialZodme[]{ return leer<MaterialZodme[]>(CLAVE_MATERIALES, []); }
-export function limpiarCopiasZodme(){ try{ localStorage.removeItem(CLAVE_RECIENTES); localStorage.removeItem(CLAVE_MATERIALES); }catch{} }
+/** Listado de vehículos guardado en el teléfono, para elegir placa sin señal. */
+export function guardarVehiculos(l:VehiculoZodme[]){ try{ escribir(CLAVE_VEHICULOS, l); }catch{} }
+export function leerVehiculos():VehiculoZodme[]{ return leer<VehiculoZodme[]>(CLAVE_VEHICULOS, []); }
+export function limpiarCopiasZodme(){ try{ for(const k of [CLAVE_RECIENTES,CLAVE_MATERIALES,CLAVE_VEHICULOS]) localStorage.removeItem(k); }catch{} }
