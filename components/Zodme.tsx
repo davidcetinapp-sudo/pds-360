@@ -8,10 +8,10 @@ import { supabase, type Profile } from '@/lib/supabase';
 import { Icono } from '@/components/Icono';
 import { Badge, Encabezado, Modal } from '@/components/KitAmbiental';
 import {
-  CODIGO_FORMATO, MATERIALES_BASE, formatoPlaca, descargarExcel, excelFormato, fechaDMY, fmtM3, hojaFormatoHTML, horaHM,
-  imprimirFormato, nombreArchivo, ordenar, ANCHO_HOJA_PX, type MovZodme, type Movimiento,
+  CODIGO_FORMATO, MATERIALES_BASE, formatoPlaca, descargarExcel, excelFormato, fechaDMY, fmtM3, hojaFormatoHTML, hora12, horaHM,
+  imprimirFormato, nombreArchivo, ordenar, ANCHO_HOJA_PX, type MaterialZodme, type MovZodme, type Movimiento,
 } from '@/lib/zodme/formato';
-import { encolar, enviarCola, esErrorDeRed, fila, guardarRecientes, leerCola, leerRecientes, quitarDeCola } from '@/lib/zodme/cola';
+import { encolar, enviarCola, esErrorDeRed, fila, guardarMateriales, guardarRecientes, leerCola, leerMateriales, leerRecientes, quitarDeCola } from '@/lib/zodme/cola';
 import { PROYECTO_NOMBRE } from '@/lib/proyecto';
 
 type Toast=(k:'ok'|'err'|'info',m:string)=>void;
@@ -64,6 +64,26 @@ export function ZodmeModule({user,areas,showToast,inicial='dia'}:{user:Profile;a
   const[version,setVersion]=useState(0);
   const[editando,setEditando]=useState<MovZodme|null>(null);
   const[nuevoTipo,setNuevoTipo]=useState<Movimiento>('entrada');
+  const[materiales,setMateriales]=useState<MaterialZodme[]>(()=>{ const l=typeof window!=='undefined'?leerMateriales():[]; return l.length?l:MATERIALES_BASE; });
+  useEffect(()=>{
+    let vivo=true;
+    supabase.from('zodme_materiales').select('id,nombre,movimiento,activo,orden').eq('activo',true).order('orden').order('nombre')
+      .then(({data,error})=>{ if(!vivo||error||!data?.length) return; setMateriales(data as MaterialZodme[]); guardarMateriales(data as MaterialZodme[]); });
+    return()=>{ vivo=false; };
+  },[]);
+  async function agregarMaterial(nombre:string, movimiento:Movimiento):Promise<MaterialZodme>{
+    const ya=materiales.find(m=>m.nombre.trim().toLowerCase()===nombre.toLowerCase());
+    if(ya) return ya;
+    const{data,error}=await supabase.from('zodme_materiales').insert({nombre,movimiento,orden:100}).select('id,nombre,movimiento,activo,orden').single();
+    if(error){
+      if(esErrorDeRed(error)) throw new Error('Se necesita señal para agregar un material nuevo.');
+      if(error.code==='23505') throw new Error(`«${nombre}» ya existe en la lista.`);
+      throw new Error(`No se agregó el material: ${error.message}`);
+    }
+    const nuevo=data as MaterialZodme; const l=[...materiales,nuevo]; setMateriales(l); guardarMateriales(l);
+    showToast('ok',`Material «${nombre}» agregado`);
+    return nuevo;
+  }
 
   const recargar=useCallback(()=>{ setCargando(true); setVersion(v=>v+1); },[]);
   const cambiarDia=(d:string)=>{ setCargando(true); setDia(d); };
@@ -150,6 +170,7 @@ export function ZodmeModule({user,areas,showToast,inicial='dia'}:{user:Profile;a
       {vista==='dia'&&<VistaDia user={user} dia={dia} setDia={cambiarDia} movs={delDia} pendientes={pendientes} cargando={cargando}
         onNuevo={abrirNuevo} onAbrir={m=>{ setEditando(m); setVista('form'); window.scrollTo({top:0}); }} onReportes={()=>{ setVista('reportes'); window.scrollTo({top:0}); }}/>}
       {vista==='form'&&<FormMovimiento key={editando?.id||`nuevo-${nuevoTipo}`} user={user} areas={areas} recientes={recientes} tipoInicial={nuevoTipo}
+        materiales={materiales} onAgregarMaterial={agregarMaterial}
         edicion={editando} soloLectura={!!editando&&!puedeModificar(user,editando)} showToast={showToast}
         onVolver={volver} onGuardarNuevo={guardarNuevo} onGuardarEdicion={async m=>{ await guardarEdicion(m); volver(); }} onEliminar={async m=>{ await eliminar(m); volver(); }}/>}
       {vista==='reportes'&&<Reportes user={user} showToast={showToast} onVolver={inicial==='reportes'?undefined:volver}/>}
@@ -190,7 +211,7 @@ function VistaDia({user,dia,setDia,movs,pendientes,cargando,onNuevo,onAbrir,onRe
           {movs.map(m=>(
             <button key={m.id} onClick={()=>onAbrir(m)} className="w-full p-3 flex items-center gap-3 text-left hover:bg-fondo">
               <span className="w-1.5 self-stretch rounded-full" style={{background:m.movimiento==='entrada'?COLOR_ENTRADA:COLOR_SALIDA}} aria-hidden="true"/>
-              <span className="text-[15px] font-bold tabular-nums w-12 shrink-0">{horaHM(m.hora)||'—'}</span>
+              <span className="text-[14px] font-bold tabular-nums w-[74px] shrink-0 whitespace-nowrap">{hora12(m.hora)||'—'}</span>
               <span className="flex-1 min-w-0">
                 <b className="block text-[15px] tracking-wide">{normPlaca(m.placa)||'Sin placa'}{m.conductor?<span className="font-medium text-suave tracking-normal"> · {m.conductor}</span>:null}</b>
                 <span className="block text-[12.5px] text-suave truncate">{[m.tipo_material,[m.origen,m.destino].filter(Boolean).join(' → '),m.celda].filter(Boolean).join(' · ')||'Sin detalle'}</span>
@@ -221,8 +242,9 @@ function Tile({titulo,valor,detalle,color}:{titulo:string;valor:string|number;de
 interface Campos{ movimiento:Movimiento; fecha:string; hora:string; placa:string; conductor:string; origen:string; destino:string;
   tipo_material:string; volumen:string; celda:string; responsable:string; observaciones:string }
 
-function FormMovimiento({user,areas,recientes,tipoInicial,edicion,soloLectura,showToast,onVolver,onGuardarNuevo,onGuardarEdicion,onEliminar}:{
+function FormMovimiento({user,areas,recientes,tipoInicial,materiales,onAgregarMaterial,edicion,soloLectura,showToast,onVolver,onGuardarNuevo,onGuardarEdicion,onEliminar}:{
   user:Profile; areas:AreaMin[]; recientes:MovZodme[]; tipoInicial:Movimiento; edicion:MovZodme|null; soloLectura:boolean; showToast:Toast;
+  materiales:MaterialZodme[]; onAgregarMaterial:(nombre:string,mov:Movimiento)=>Promise<MaterialZodme>;
   onVolver:()=>void; onGuardarNuevo:(m:MovZodme)=>Promise<void>; onGuardarEdicion:(m:MovZodme)=>Promise<void>; onEliminar:(m:MovZodme)=>Promise<void>;
 }){
   const inicial=():Campos=>edicion
@@ -233,13 +255,27 @@ function FormMovimiento({user,areas,recientes,tipoInicial,edicion,soloLectura,sh
   const[guardando,setGuardando]=useState(false);
   const[confirmar,setConfirmar]=useState(false);
   const set=(p:Partial<Campos>)=>setC(x=>({...x,...p}));
+  const[nuevoMat,setNuevoMat]=useState<{nombre:string;mov:Movimiento}|null>(null);
+  const[agregando,setAgregando]=useState(false);
+  /** Elegir un material marca solo la entrada o salida que le corresponde (se puede cambiar a mano). */
+  const elegirMaterial=(m:MaterialZodme)=>{
+    if(c.tipo_material===m.nombre){ set({tipo_material:''}); return; }
+    set({tipo_material:m.nombre,...(m.movimiento?{movimiento:m.movimiento}:{})});
+  };
+  async function confirmarMaterial(){
+    if(!nuevoMat) return; const nombre=nuevoMat.nombre.trim().replace(/\s+/g,' ');
+    if(!nombre){ showToast('err','Escribe el nombre del material'); return; }
+    setAgregando(true);
+    try{ const m=await onAgregarMaterial(nombre.charAt(0).toUpperCase()+nombre.slice(1),nuevoMat.mov); set({tipo_material:m.nombre,...(m.movimiento?{movimiento:m.movimiento}:{})}); setNuevoMat(null); }
+    catch(e){ showToast('err',(e as Error).message); }
+    finally{ setAgregando(false); }
+  }
 
   const sug=useMemo(()=>({
     placas:frecuentes(recientes.map(m=>m.placa)),
     conductores:frecuentes(recientes.map(m=>m.conductor)),
     origenes:frecuentes(recientes.map(m=>m.origen),areas.map(a=>a.area_es)),
     destinos:frecuentes(recientes.map(m=>m.destino)),
-    materiales:frecuentes(recientes.map(m=>m.tipo_material),MATERIALES_BASE),
     celdas:frecuentes(recientes.map(m=>m.celda)),
   }),[recientes,areas]);
   // Último registro de esta placa: trae conductor y volumen habitual.
@@ -303,15 +339,33 @@ function FormMovimiento({user,areas,recientes,tipoInicial,edicion,soloLectura,sh
           <div><label className="label" htmlFor="z-cond">Conductor</label>
             <input id="z-cond" className="input" list="z-l-cond" autoComplete="off" disabled={dis} value={c.conductor} onChange={e=>set({conductor:e.target.value})}/>{lista('z-l-cond',sug.conductores)}</div>
         </div>
-        {ultimoDePlaca&&!edicion&&<p className="text-[12.5px] text-suave -mt-1">Último registro de {ultimoDePlaca.placa}: {fechaDMY(ultimoDePlaca.fecha)} · {fmtM3(ultimoDePlaca.volumen_m3)} m³{ultimoDePlaca.tipo_material?` · ${ultimoDePlaca.tipo_material}`:''}</p>}
+        {ultimoDePlaca&&!edicion&&<p className="text-[12.5px] text-suave -mt-1">Último registro de {normPlaca(ultimoDePlaca.placa)}: {fechaDMY(ultimoDePlaca.fecha)} · {fmtM3(ultimoDePlaca.volumen_m3)} m³{ultimoDePlaca.tipo_material?` · ${ultimoDePlaca.tipo_material}`:''}</p>}
         <div><label className="label" htmlFor="z-ori">Origen <span className="font-normal text-suave">(frente de obra / polígono / circuito)</span></label>
           <input id="z-ori" className="input" list="z-l-ori" autoComplete="off" disabled={dis} value={c.origen} onChange={e=>set({origen:e.target.value})}/>{lista('z-l-ori',sug.origenes)}</div>
         <div><label className="label" htmlFor="z-des">Destino <span className="font-normal text-suave">(disposición final)</span></label>
           <input id="z-des" className="input" list="z-l-des" autoComplete="off" disabled={dis} value={c.destino} onChange={e=>set({destino:e.target.value})}/>{lista('z-l-des',sug.destinos)}</div>
-        <div><div className="label">Tipo de material</div>
-          <div className="flex flex-wrap">{sug.materiales.slice(0,8).map(v=><button key={v} type="button" disabled={dis} aria-pressed={c.tipo_material===v}
-            className={`kit-chip ${c.tipo_material===v?'s az':''}`} onClick={()=>set({tipo_material:c.tipo_material===v?'':v})}>{v}</button>)}</div>
-          <input className="input" aria-label="Otro tipo de material" placeholder="Otro: escríbelo aquí" disabled={dis} value={c.tipo_material} onChange={e=>set({tipo_material:e.target.value})}/></div>
+        <div><div className="label">Tipo de material <span className="font-normal text-suave">(marca solo si es entrada o salida)</span></div>
+          <div className="flex flex-wrap">{materiales.map(m=><button key={m.nombre} type="button" disabled={dis} aria-pressed={c.tipo_material===m.nombre}
+            className={`kit-chip ${c.tipo_material===m.nombre?'s az':''}`} onClick={()=>elegirMaterial(m)}>{m.nombre}
+            {m.movimiento&&<span className="ml-1 text-[11px] font-semibold opacity-80">· {m.movimiento==='entrada'?'Entrada':'Salida'}</span>}</button>)}
+            {!dis&&!nuevoMat&&<button type="button" className="kit-chip !border-dashed" onClick={()=>setNuevoMat({nombre:'',mov:c.movimiento})}>+ Agregar material</button>}</div>
+          {nuevoMat&&<div className="rounded-xl border border-linea bg-fondo p-3 space-y-2 mt-1">
+            <label className="label" htmlFor="z-nmat">Nuevo material</label>
+            <input id="z-nmat" className="input" autoFocus disabled={agregando} value={nuevoMat.nombre} placeholder="Ej.: Material de relleno"
+              onChange={e=>setNuevoMat({...nuevoMat,nombre:e.target.value})} onKeyDown={e=>{ if(e.key==='Enter'){ e.preventDefault(); confirmarMaterial(); } }}/>
+            <div className="text-[13px] text-suave">Cuando se elija, marcar:</div>
+            <div className="grid grid-cols-2 gap-2">{(['entrada','salida'] as const).map(t=>
+              <button key={t} type="button" disabled={agregando} aria-pressed={nuevoMat.mov===t} onClick={()=>setNuevoMat({...nuevoMat,mov:t})}
+                className={`min-h-[40px] rounded-xl border-2 font-bold text-[14px] ${nuevoMat.mov===t?'text-white':'bg-white text-tinta border-linea'}`}
+                style={nuevoMat.mov===t?{background:t==='entrada'?COLOR_ENTRADA:COLOR_SALIDA,borderColor:t==='entrada'?COLOR_ENTRADA:COLOR_SALIDA}:undefined}>
+                {t==='entrada'?'Entrada':'Salida'}</button>)}</div>
+            <div className="flex gap-2">
+              <button type="button" className="btn-secondary flex-1 !min-h-[40px]" disabled={agregando} onClick={()=>setNuevoMat(null)}>Cancelar</button>
+              <button type="button" className="btn-primary flex-1 !min-h-[40px]" disabled={agregando} onClick={confirmarMaterial}>{agregando?'Agregando…':'Agregar'}</button>
+            </div>
+          </div>}
+          {!!c.tipo_material&&!materiales.some(m=>m.nombre===c.tipo_material)&&<p className="text-[12.5px] text-suave mt-1">Material de este registro: <b>{c.tipo_material}</b></p>}
+        </div>
         <div className="grid grid-cols-2 gap-2">
           <div><label className="label" htmlFor="z-vol">Volumen (m³)</label>
             <input id="z-vol" className="input !text-lg !font-bold tabular-nums" inputMode="decimal" disabled={dis} value={c.volumen} placeholder="14" onChange={e=>set({volumen:e.target.value.replace(/[^\d.,]/g,'')})}/></div>
@@ -335,7 +389,7 @@ function FormMovimiento({user,areas,recientes,tipoInicial,edicion,soloLectura,sh
       </div>
       {confirmar&&edicion&&<Modal titulo="Eliminar registro" onCerrar={()=>setConfirmar(false)}>
         <div className="space-y-3">
-          <p className="text-[15px]">¿Eliminar la {edicion.movimiento} de <b>{edicion.placa||'sin placa'}</b> del <b>{fechaDMY(edicion.fecha)}</b> a las <b>{horaHM(edicion.hora)}</b>?</p>
+          <p className="text-[15px]">¿Eliminar la {edicion.movimiento} de <b>{edicion.placa||'sin placa'}</b> del <b>{fechaDMY(edicion.fecha)}</b> a las <b>{hora12(edicion.hora)}</b>?</p>
           <p className="text-sm text-suave">No se puede deshacer.</p>
           <div className="flex gap-2">
             <button className="btn-secondary flex-1" onClick={()=>setConfirmar(false)}>Cancelar</button>
@@ -488,7 +542,7 @@ function Reportes({user,showToast,onVolver}:{user:Profile;showToast:Toast;onVolv
             <thead className="sticky top-0 bg-white"><tr className="text-left text-suave text-[12px]">{['Fecha','Mov.','Hora','Placa','Conductor','Origen','Destino','Material','m³','Celda','Responsable','Observaciones'].map(h=><th key={h} className={`py-1.5 pr-3 font-semibold ${h==='m³'?'text-right':''}`}>{h}</th>)}</tr></thead>
             <tbody>{lista.map(m=><tr key={m.id} className="border-t border-linea">
               <td className="py-1.5 pr-3 tabular-nums">{fechaDMY(m.fecha)}</td><td className="pr-3"><Badge tono={m.movimiento==='entrada'?'azul':'sol'}>{m.movimiento==='entrada'?'Entrada':'Salida'}</Badge></td>
-              <td className="pr-3 tabular-nums">{horaHM(m.hora)}</td><td className="pr-3 font-bold">{normPlaca(m.placa)}</td><td className="pr-3">{m.conductor}</td><td className="pr-3">{m.origen}</td><td className="pr-3">{m.destino}</td>
+              <td className="pr-3 tabular-nums whitespace-nowrap">{hora12(m.hora)}</td><td className="pr-3 font-bold">{normPlaca(m.placa)}</td><td className="pr-3">{m.conductor}</td><td className="pr-3">{m.origen}</td><td className="pr-3">{m.destino}</td>
               <td className="pr-3">{m.tipo_material}</td><td className="pr-3 text-right tabular-nums">{fmtM3(m.volumen_m3)}</td><td className="pr-3">{m.celda}</td><td className="pr-3">{m.responsable}</td><td className="pr-3 max-w-[260px] truncate">{m.observaciones}</td></tr>)}</tbody>
           </table></div>
         </Grafica>

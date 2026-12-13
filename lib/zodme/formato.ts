@@ -17,8 +17,12 @@ export const FILAS_POR_HOJA=31;
 export const PLANTILLA='/formatos/F-AM-502-12.xlsx';
 export const LOGO='/formatos/logo-powerchina.jpeg';
 
-/** Materiales sugeridos; el campo es libre y también recuerda los que ya se han escrito. */
-export const MATERIALES_BASE=['Descapote','Excavación','Raices','Piedra'];
+/** Material del catálogo (tabla zodme_materiales). Al elegirlo marca solo el movimiento. */
+export interface MaterialZodme{ id?:string; nombre:string; movimiento:Movimiento|null; activo?:boolean; orden?:number }
+/** Catálogo base, por si aún no se ha podido leer la tabla (sin señal la primera vez). */
+export const MATERIALES_BASE:MaterialZodme[]=[
+  {nombre:'Descapote',movimiento:'entrada'},{nombre:'Excavación',movimiento:'salida'},{nombre:'Residuos vegetales',movimiento:'entrada'},
+];
 
 // ── Medidas del formato original (hoja "ZODME") ───────────────────────
 // Anchos en caracteres de Excel para A..N y altos de fila en puntos.
@@ -42,6 +46,11 @@ const CENTRADAS=[0,1,2,3,4,9];
 const esc=(s:unknown)=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 export function fechaDMY(iso:string){ if(!iso) return ''; const[y,m,d]=iso.slice(0,10).split('-'); return `${d}/${m}/${y}`; }
 export const horaHM=(h:string|null|undefined)=>(h||'').slice(0,5);
+/** Hora para leer: "1:30 p.m.", "10:04 a.m.", "12:15 p.m.". */
+export function hora12(h:string|null|undefined){
+  const m=(h||'').match(/^(\d{1,2}):(\d{2})/); if(!m) return '';
+  const hh=+m[1]; return `${hh%12||12}:${m[2]} ${hh<12?'a.m.':'p.m.'}`;
+}
 /** Placa como se escribe en Colombia: "THX 737" (tres letras, espacio, el resto). Sirve igual para agrupar. */
 export function formatoPlaca(p:string|null|undefined){
   const t=(p||'').toUpperCase().replace(/[\s\-.]+/g,'');
@@ -55,7 +64,7 @@ export function ordenar(movs:MovZodme[]){ return [...movs].sort((a,b)=>a.fecha.l
 
 /** Valores de una fila en el orden de columnas B..N del formato. */
 function filaValores(m:MovZodme){
-  return [fechaDMY(m.fecha), m.movimiento==='entrada'?'X':'', m.movimiento==='salida'?'X':'', horaHM(m.hora), m.placa||'', m.conductor||'',
+  return [fechaDMY(m.fecha), m.movimiento==='entrada'?'X':'', m.movimiento==='salida'?'X':'', hora12(m.hora), m.placa||'', m.conductor||'',
     m.origen||'', m.destino||'', m.tipo_material||'', fmtM3(m.volumen_m3), m.celda||'', m.responsable||'', m.observaciones||''];
 }
 
