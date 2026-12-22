@@ -3,6 +3,7 @@ export const dynamic = 'force-dynamic';
 // Powerchina PDS 360 v2.2
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { supabase, type Profile, type UserRole } from '@/lib/supabase';
+import { isAuthRetryableFetchError } from '@supabase/supabase-js';
 import { Icono } from '@/components/Icono';
 import { KitAmbientalModule, GrillaModulos, KitDefs, codigoDeQR } from '@/components/KitAmbiental';
 import { limpiarCopias, enviarCola as enviarColaKit, pendientesDe as pendientesKit } from '@/lib/kit/cola';
@@ -662,6 +663,17 @@ function emptyAct(especialidad_id=''):ActForm {
 
 // Copias en el teléfono para abrir la app sin señal (inspecciones en campo). Se borran al cerrar sesión.
 const CLAVE_PERFIL='pds360:perfil', CLAVE_CATALOGOS='pds360:catalogos';
+/** Usuario de la sesión guardada en el teléfono, leída sin usar la red. */
+function uidSesionGuardada():string|null{
+  try{
+    const k=Object.keys(localStorage).find(x=>/^sb-.+-auth-token$/.test(x)); if(!k) return null;
+    const s=JSON.parse(localStorage.getItem(k)||'null') as {user?:{id?:string};refresh_token?:string}|null;
+    if(!s?.refresh_token) return null;
+    const u=s.user?.id||(JSON.parse(localStorage.getItem(k+'-user')||'null') as {user?:{id?:string}}|null)?.user?.id;
+    return u||null;
+  }catch{ return null; }
+}
+const esFallaDeRed=(e:unknown)=>/Failed to fetch|NetworkError|Load failed|network|fetch failed|sin respuesta|timeout|abort/i.test(String((e as {message?:string})?.message||e||''));
 function perfilGuardado(id?:string):Profile|null{
   try{ const p=JSON.parse(localStorage.getItem(CLAVE_PERFIL)||'null') as Profile|null; return p&&p.activo&&(!id||p.id===id)?p:null; }catch{ return null; }
 }
@@ -670,7 +682,8 @@ function perfilGuardado(id?:string):Profile|null{
 export default function App() {
   const[profile,setProfile]=useState<Profile|null>(null);
   const[view,setView]=useState<AppView>('home');
-  const[catalogs,setCatalogs]=useState<Catalogs|null>(null);
+  // Los catálogos guardados en el teléfono se muestran de una vez; luego se actualizan desde la red.
+  const[catalogs,setCatalogs]=useState<Catalogs|null>(()=>{ if(typeof window==='undefined') return null; try{ const c=localStorage.getItem(CLAVE_CATALOGOS); return c?JSON.parse(c) as Catalogs:null; }catch{ return null; } });
   const[maquinaria,setMaq]=useState<Maq[]>([]);
   const[configActs,setCA]=useState<ConfigAct[]>([]);
   const[notifs,setNotifs]=useState<Notif[]>([]);
@@ -681,27 +694,46 @@ export default function App() {
   // Código de kit que llegó por el QR pegado en el kit (…/?kit=KIT-022): abre la inspección de ese kit.
   const[kitQR,setKitQR]=useState(()=>{ if(typeof window==='undefined') return ''; const k=new URLSearchParams(window.location.search).get('kit'); return k?codigoDeQR(k):''; });
   useEffect(()=>{ if(new URLSearchParams(window.location.search).has('kit')) window.history.replaceState(null,'',window.location.pathname); },[]);
-  const entrar=useCallback((p:Profile)=>{ setProfile(p); if(kitQR) setView('kit'); },[kitQR]);
+  // Al entrar, el perfil queda guardado en el teléfono: así la app abre después sin señal.
+  const entrar=useCallback((p:Profile)=>{
+    setProfile(p); if(kitQR) setView('kit');
+    try{ localStorage.setItem(CLAVE_PERFIL,JSON.stringify(p)); }catch{}
+  },[kitQR]);
 
+  // Apertura de la app. Primero sin red: si en el teléfono hay sesión y perfil guardados, se entra de una vez.
+  // Luego, con red, se confirma la sesión y se actualiza el perfil. La sesión solo se cierra si el servidor
+  // responde que ya no es válida; sin señal (o con señal débil) se sigue trabajando con la copia del teléfono.
   useEffect(()=>{
+    let vivo=true;
+    const uidLocal=uidSesionGuardada();
+    const copia=uidLocal?perfilGuardado(uidLocal):null;
+    const t0=copia?setTimeout(()=>{ if(vivo){ entrar(copia); setLoading(false); } },0):undefined;
     (async()=>{
       try {
-        const{data:{session}}=await supabase.auth.getSession();
+        const{data:{session},error}=await supabase.auth.getSession();
+        if(!vivo) return;
         if(session?.user){
-          const{data:p}=await supabase.from('profiles').select('*').eq('id',session.user.id).single();
-          if(p){ entrar(p as Profile); try{ localStorage.setItem(CLAVE_PERFIL,JSON.stringify(p)); }catch{} }
-          else if(!navigator.onLine){ const c=perfilGuardado(session.user.id); if(c) entrar(c); }
+          const{data:p,error:pe}=await supabase.from('profiles').select('*').eq('id',session.user.id).single();
+          if(!vivo) return;
+          if(p){
+            const nuevo=p as Profile;
+            if(!copia||copia.id!==nuevo.id) entrar(nuevo);
+            else{ try{ localStorage.setItem(CLAVE_PERFIL,JSON.stringify(nuevo)); }catch{} if(JSON.stringify(copia)!==JSON.stringify(nuevo)) setProfile(nuevo); }
+          } else if(!copia&&esFallaDeRed(pe)){ const c=perfilGuardado(session.user.id); if(c) entrar(c); }
+        } else if(error&&!isAuthRetryableFetchError(error)&&!esFallaDeRed(error)){
+          if(copia){ setProfile(null); setView('home'); }   // la sesión ya no es válida: hay que ingresar de nuevo
         }
       } catch(e){
-        // Sin señal: se entra con el último perfil guardado en el teléfono (para inspeccionar en campo).
-        const c=perfilGuardado(); if(c&&!navigator.onLine) entrar(c); else console.error('Auth:',e);
+        if(!copia){ const c=perfilGuardado(); if(c&&esFallaDeRed(e)) entrar(c); else console.error('Auth:',e); }
       }
-      finally{ setLoading(false); }
+      finally{ if(vivo) setLoading(false); }
     })();
-    const{data:{subscription}}=supabase.auth.onAuthStateChange((_,session)=>{
-      if(!session){ setProfile(null); setView('home'); }
+    // Solo un cierre de sesión real saca de la app (no un intento fallido de renovar la sesión sin señal).
+    const{data:{subscription}}=supabase.auth.onAuthStateChange((evento)=>{
+      if(evento==='SIGNED_OUT'){ setProfile(null); setView('home'); }
     });
-    return()=>subscription.unsubscribe();
+    return()=>{ vivo=false; if(t0) clearTimeout(t0); subscription.unsubscribe(); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   },[]);
 
   useEffect(()=>{
@@ -720,7 +752,7 @@ export default function App() {
         supabase.from('maquinaria').select('*').order('item_id'),
         supabase.from('config_actividades').select('*'),
       ]);
-      if(ea.error&&!navigator.onLine){ try{ const c=localStorage.getItem(CLAVE_CATALOGOS); if(c){ setCatalogs(JSON.parse(c) as Catalogs); return; } }catch{} }
+      if(ea.error){ try{ const c=localStorage.getItem(CLAVE_CATALOGOS); if(c){ setCatalogs(JSON.parse(c) as Catalogs); return; } }catch{} }
       const cat={ especialidades_actividades:(ea.data||[]) as EspAct[], areas:(ar.data||[]) as Area[], lideres:(li.data||[]) as Lider[], personal:(pe.data||[]) as Personal[] };
       setCatalogs(cat);
       if(!ea.error){ try{ localStorage.setItem(CLAVE_CATALOGOS,JSON.stringify(cat)); }catch{} }
@@ -1039,7 +1071,10 @@ function LoginScreen({onLogin,showToast,toast}:{
       if(!p) throw new Error('Perfil no encontrado. Contacta al administrador.');
       if(!(p as Profile).activo) throw new Error('Usuario inactivo. Contacta al administrador.');
       onLogin(p as Profile);
-    } catch(e:unknown){ showToast('err',(e as Error)?.message||'Error de red'); }
+    } catch(e:unknown){
+      if(esFallaDeRed(e)) showToast('err','Para ingresar se necesita señal. Ingresa una vez con internet; después la app abre y se diligencia sin señal mientras no cierres sesión.');
+      else showToast('err',(e as Error)?.message||'Error de red');
+    }
     finally{ setLoading(false); }
   }
   return(

@@ -56,7 +56,7 @@ async function cargarRango(desde:string, hasta:string):Promise<MovZodme[]>{
 export function ZodmeModule({user,areas,showToast,inicial='dia'}:{user:Profile;areas:AreaMin[];showToast:Toast;inicial?:VistaZodme}){
   const[vista,setVista]=useState<VistaZodme>(inicial);
   const[dia,setDia]=useState(hoyISO());
-  const[movsDia,setMovsDia]=useState<MovZodme[]>([]);
+  const[movsDia,setMovsDia]=useState<MovZodme[]>(()=>typeof window!=='undefined'?leerRecientes().filter(m=>m.fecha===hoyISO()):[]);   // lo guardado se ve de una vez
   const[recientes,setRecientes]=useState<MovZodme[]>(()=>typeof window!=='undefined'?leerRecientes():[]);
   const[cola,setCola]=useState(()=>typeof window!=='undefined'?pendientesDe(user.id):0);
   const[sinSenal,setSinSenal]=useState(false);
@@ -174,19 +174,23 @@ export function ZodmeModule({user,areas,showToast,inicial='dia'}:{user:Profile;a
   },[movsDia,pendientes,dia]);
 
   // Guardar uno nuevo: primero al teléfono, luego se intenta enviar.
+  // Guardar uno nuevo: queda en el teléfono al instante y se envía en segundo plano (con señal débil no se espera).
   async function guardarNuevo(m:MovZodme){
     encolar(m);
     setMovsDia(p=>m.fecha===dia?[...p.filter(x=>x.id!==m.id),m]:p);
     setRecientes(p=>[m,...p]);
-    let r=await enviarCola();
-    // Si ya había un envío en curso (empezó antes de este registro), se intenta otra vez.
-    if(!r.error&&leerCola().some(c=>c.id===m.id)&&navigator.onLine) r=await enviarCola();
-    setCola(r.pendientes);
-    const pend=leerCola().some(c=>c.id===m.id);
-    if(r.error) showToast('err',`Quedó guardado en el teléfono, pero no se pudo enviar: ${r.error}`);
-    else if(pend) showToast('info',`${m.placa||'El registro'} guardado en el teléfono. Se enviará al volver la señal.`);
-    else showToast('ok',`${m.movimiento==='entrada'?'Entrada':'Salida'} de ${m.placa} registrada`);
-    if(!pend) recargar();
+    setCola(pendientesDe(user.id));
+    void (async()=>{
+      let r=await enviarCola();
+      // Si ya había un envío en curso (empezó antes de este registro), se intenta otra vez.
+      if(!r.error&&leerCola().some(c=>c.id===m.id)&&navigator.onLine) r=await enviarCola();
+      setCola(r.pendientes);
+      const pend=leerCola().some(c=>c.id===m.id);
+      if(r.error) showToast('err',`Quedó guardado en el teléfono, pero no se pudo enviar: ${r.error}`);
+      else if(pend) showToast('info',`${m.placa||'El registro'} guardado en el teléfono. Se enviará al volver la señal.`);
+      else showToast('ok',`${m.movimiento==='entrada'?'Entrada':'Salida'} de ${m.placa} registrada`);
+      if(!pend) recargar();
+    })();
   }
   async function guardarEdicion(m:MovZodme){
     if(leerCola().some(c=>c.id===m.id)){ encolar(m); setCola(pendientesDe(user.id)); showToast('ok','Cambios guardados en el teléfono'); return; }
