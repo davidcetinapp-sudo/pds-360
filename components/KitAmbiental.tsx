@@ -286,13 +286,16 @@ export function KitAmbientalModule({user,areas,showToast,inicial='lista',kitInic
   async function alEnviar(insp:Inspeccion){
     encolar(insp); borrarBorrador(insp.kit_id);
     setInsps(p=>[insp,...p.filter(x=>x.id!==insp.id)]);
+    // Queda en el teléfono y se muestra de una vez; el envío sigue en segundo plano (con señal débil no se espera).
+    setCola(leerCola().length);
+    setFormato({insp,pendiente:true}); setVista('formato'); window.scrollTo({top:0});
     const r=await enviarCola();
     setCola(r.pendientes);
     const pend=leerCola().some(c=>c.id===insp.id);
     if(r.error) showToast('err',`La inspección quedó guardada en el teléfono, pero no se pudo enviar: ${r.error}`);
     else if(pend) showToast('info','Guardada en el teléfono. Se enviará sola al volver la señal.');
     else { showToast('ok','Inspección enviada'); recargar(); }
-    setFormato({insp,pendiente:pend}); setVista('formato'); window.scrollTo({top:0});
+    setFormato(f=>f&&f.insp.id===insp.id?{insp,pendiente:pend}:f);
   }
 
   // Guardar los cambios de una inspección. Si aún está en la cola (no se ha enviado), se reemplaza allí.
