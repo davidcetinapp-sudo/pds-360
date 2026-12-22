@@ -817,9 +817,17 @@ export default function App() {
     // cuando este mismo usuario vuelva a entrar (nunca a nombre de otro).
     if(profile&&(pendientesZodme(profile.id)||pendientesKit(profile.id))){
       const quedan=await enviarPendientes();
-      if(quedan&&!window.confirm(`Hay ${quedan} ${quedan===1?'registro guardado':'registros guardados'} en este teléfono que aún no se ${quedan===1?'ha':'han'} enviado porque no hay señal.\n\nNo se pierden: se enviarán cuando vuelvas a entrar con tu usuario y haya señal.\n\n¿Cerrar sesión de todas formas?`)) return;
+      if(quedan&&!window.confirm(`Hay ${quedan} ${quedan===1?'registro guardado':'registros guardados'} en este teléfono que aún no se ${quedan===1?'ha':'han'} enviado porque no hay señal.\n\nNo se pierden: se enviarán cuando vuelvas a entrar con tu usuario y haya señal.\n\nSi cierras sesión, para volver a entrar necesitarás señal.\n\n¿Cerrar sesión de todas formas?`)) return;
+      if(quedan) return cerrarSesion();
     }
-    await supabase.auth.signOut();
+    // Evita cerrar la sesión sin querer: sin sesión, la app no abre en campo sin señal.
+    if(!window.confirm('Si cierras sesión, para volver a entrar necesitarás señal (la app no abre sin señal hasta que vuelvas a ingresar).\n\n¿Cerrar sesión de todas formas?')) return;
+    await cerrarSesion();
+  }
+  async function cerrarSesion(){
+    const{error}=await supabase.auth.signOut({scope:'local'});
+    // Sin señal la librería no alcanza al servidor y deja la sesión guardada: se borra del teléfono igual.
+    if(error){ try{ Object.keys(localStorage).filter(k=>/^sb-.+-auth-token/.test(k)).forEach(k=>localStorage.removeItem(k)); }catch{} }
     try{ localStorage.removeItem(CLAVE_PERFIL); localStorage.removeItem(CLAVE_CATALOGOS); }catch{}
     limpiarCopias(); limpiarCopiasZodme();
     setProfile(null); setCatalogs(null); setView('home');
