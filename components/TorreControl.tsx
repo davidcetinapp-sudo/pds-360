@@ -90,8 +90,6 @@ export function TorreControl() {
     const g = datos.global;
     const sinReporte = datos.hoy.filter((h) => h.programada && !h.reporte);
     if (sinReporte.length) a.push({ tono: 'aviso', t: `${sinReporte.length} ${sinReporte.length === 1 ? 'especialidad programada' : 'especialidades programadas'} hoy sin reporte`, d: sinReporte.map((h) => h.esp).join(', ') });
-    if (g.ultima_aprobacion && diasEntre(g.ultima_aprobacion, hoy) > 7)
-      a.push({ tono: 'alerta', t: `Aprobación de reportes detenida hace ${diasEntre(g.ultima_aprobacion, hoy)} días`, d: `${g.por_aprobar} reportes del último mes esperan aprobación. Último aprobado: ${fCorta(g.ultima_aprobacion)}.` });
     if (g.hallazgos_vencidos) a.push({ tono: 'alerta', t: `${g.hallazgos_vencidos} hallazgos ambientales vencidos`, d: `Pasó la fecha de compromiso y siguen abiertos (${g.hallazgos_abiertos} abiertos en total).` });
     const superadas = datos.metas.filter((m) => m.acumulado > m.meta * 1.2);
     if (superadas.length) a.push({ tono: 'aviso', t: `${superadas.length} metas superadas por más del 20 %`, d: 'Revisar si la meta está desactualizada: ' + superadas.slice(0, 3).map((m) => m.actividad.trim()).join(', ') + (superadas.length > 3 ? '…' : '') });
@@ -129,9 +127,9 @@ export function TorreControl() {
           <div className="mt-4 flex flex-wrap gap-2">
             {datos.hoy.length === 0 && <span className="text-[13px] text-white/70">Hoy no hay actividades programadas.</span>}
             {datos.hoy.map((h) => (
-              <span key={h.esp} className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[13px] font-semibold ${h.reporte === 'aprobado' ? 'bg-verde text-white' : h.reporte ? 'bg-white text-bosque' : 'bg-white/10 text-white/80 ring-1 ring-white/25'}`}>
-                <span className={`w-2 h-2 rounded-full ${h.reporte === 'aprobado' ? 'bg-white' : h.reporte ? 'bg-verde' : 'bg-sol'}`} />
-                {h.esp}<span className="font-normal opacity-80">· {h.reporte === 'aprobado' ? 'aprobado' : h.reporte ? 'reportó' : 'pendiente'}</span>
+              <span key={h.esp} className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[13px] font-semibold ${h.reporte ? 'bg-white text-bosque' : 'bg-white/10 text-white/80 ring-1 ring-white/25'}`}>
+                <span className={`w-2 h-2 rounded-full ${h.reporte ? 'bg-verde' : 'bg-sol'}`} />
+                {h.esp}<span className="font-normal opacity-80">· {h.reporte ? 'reportó' : 'pendiente'}</span>
               </span>
             ))}
           </div>
@@ -157,7 +155,7 @@ export function TorreControl() {
             <Kpi icono="asistencia" titulo="Asistencia" valor={asistPct === null ? '—' : `${asistPct} %`} detalle={`${n0(r.presentes)} presentes · ${n0(r.ausentes)} ausencias`} tono={asistPct !== null && asistPct < 90 ? 'aviso' : 'bien'} />
             <Kpi icono="reloj" titulo="Horas-hombre" valor={n0(r.horas_trabajadas)} detalle={`${n0(r.horas_perdidas)} h perdidas por clima u otras causas`} />
             <Kpi icono="escudo" titulo="Días sin incidentes" valor={diasSinAcc === null ? '—' : n0(diasSinAcc)} detalle={`${r.incidentes} novedades de seguridad en el período`} tono={diasSinAcc !== null && diasSinAcc >= 30 ? 'bien' : 'aviso'} />
-            <Kpi icono="reporte" titulo="Reportes del día" valor={n0(r.reportes)} detalle={`${r.aprobados} aprobados · ${r.reportes - r.aprobados} sin aprobar`} tono={r.reportes && r.aprobados / r.reportes < 0.5 ? 'alerta' : 'normal'} />
+            <Kpi icono="reporte" titulo="Reportes del día" valor={n0(r.reportes)} detalle={`${datos.especialidades.length} especialidades reportaron en el período`} />
             <Kpi icono="maquina" titulo="ZODME" valor={`${n0(r.zodme_entrada)} m³`} detalle={`entrada · ${n0(r.zodme_salida)} m³ salida · ${n0(r.viajes)} viajes`} />
             <Kpi icono="alerta" titulo="Hallazgos ambientales" valor={n0(datos.global.hallazgos_abiertos)} detalle={`abiertos · ${datos.global.hallazgos_vencidos} vencidos`} tono={datos.global.hallazgos_vencidos ? 'alerta' : 'bien'} />
             <Kpi icono="check" titulo="Inspecciones de kit" valor={n0(r.inspecciones_kit)} detalle="en el período" />

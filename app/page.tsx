@@ -6,7 +6,8 @@ import { supabase, type Profile, type UserRole } from '@/lib/supabase';
 import { isAuthRetryableFetchError } from '@supabase/supabase-js';
 import { Icono } from '@/components/Icono';
 import { TorreControl } from '@/components/TorreControl';
-import { KitAmbientalModule, GrillaModulos, KitDefs, codigoDeQR } from '@/components/KitAmbiental';
+import { KitAmbientalModule, GrillaModulos, KitDefs, codigoDeQR, type ModuloItem } from '@/components/KitAmbiental';
+import { ICONOS_MODULO } from '@/lib/kit/arte';
 import { limpiarCopias, enviarCola as enviarColaKit, pendientesDe as pendientesKit } from '@/lib/kit/cola';
 import { ZodmeModule } from '@/components/Zodme';
 import { limpiarCopiasZodme, enviarCola as enviarColaZodme, pendientesDe as pendientesZodme } from '@/lib/zodme/cola';
@@ -15,7 +16,7 @@ import { LibroExcel, leerFilasExcel } from '@/lib/excel';
 import ExcelJS from 'exceljs';
 
 // ── TIPOS ─────────────────────────────────────────────────────────
-type AppView = 'home'|'especialidad'|'configuracion'|'direccion'|'insp'|'kit'|'registros'|'zodme'|'planear'|'asistencia'|'reporte'|'aprobacion'|'solicitudes'|'dashboard'|'informes'|'catalogos'|'maquinaria'|'config_act'|'usuarios';
+type AppView = 'home'|'especialidad'|'configuracion'|'direccion'|'insp'|'kit'|'registros'|'zodme'|'planear'|'asistencia'|'reporte'|'solicitudes'|'dashboard'|'informes'|'catalogos'|'maquinaria'|'config_act'|'usuarios';
 
 interface EspAct  { id:string; especialidad_es:string; especialidad_en:string; actividad_es:string; actividad_en:string; activo?:boolean; }
 interface Area     { id:string; area_es:string; area_en:string; activo?:boolean; }
@@ -868,8 +869,8 @@ export default function App() {
           <button className="btn-secondary !min-h-[36px] text-xs shrink-0" onClick={()=>{ void enviarPendientes(true); }}>Enviar ahora</button></div>}
         {view==='home'       &&<HomeScreen user={u} setView={cambiarVista} notifs={notifs} catalogs={catalogs} onEntrarEsp={setEspActiva}/>}
         {view==='especialidad'&&<EspecialidadHub user={u} catalogs={catalogs} espId={espActiva} setView={cambiarVista} showToast={showToast}/>}
-        {view==='insp'&&<InspeccionesHub setView={cambiarVista}/>}
-        {view==='registros'&&<RegistrosHub setView={cambiarVista}/>}
+        {view==='insp'&&<InspeccionesHub setView={cambiarVista} esp={catalogs?.especialidades_actividades.find(x=>x.id===espActiva)?.especialidad_es||''}/>}
+        {view==='registros'&&<RegistrosHub setView={cambiarVista} esp={catalogs?.especialidades_actividades.find(x=>x.id===espActiva)?.especialidad_es||''}/>}
         {view==='zodme'&&<ZodmeModule key={espActiva===TODAS?'dir':'amb'} user={u} areas={catalogs?.areas||[]} showToast={showToast} inicial={espActiva===TODAS?'reportes':'dia'}/>}
         {view==='kit'&&<KitAmbientalModule key={espActiva===TODAS?'dir':'amb'} user={u} areas={catalogs?.areas||[]} showToast={showToast}
           inicial={espActiva===TODAS&&!kitQR?'resultados':'lista'} kitInicial={kitQR} onKitInicialUsado={()=>setKitQR('')}/>}
@@ -878,7 +879,6 @@ export default function App() {
         {view==='reporte'    &&canReporte&&<ReporteModule key={espActiva} user={u} catalogs={catalogs} maquinaria={maquinaria} configActs={configActs} showToast={showToast} setView={cambiarVista} espInicial={espActiva} bloquearEsp={!!espActiva&&espActiva!==TODAS}/>}
         {view==='configuracion'&&<ConfiguracionHub user={u} setView={cambiarVista}/>}
         {view==='direccion'&&verDireccion(u)&&<DireccionHub user={u} setView={cambiarVista}/>}
-        {view==='aprobacion' &&false&&<AprobacionModule user={u} catalogs={catalogs} configActs={configActs} showToast={showToast} onRefreshNotifs={()=>loadNotifs(u.id)}/>}
         {view==='solicitudes'&&canApprove&&<SolicitudesModule user={u} catalogs={catalogs} showToast={showToast}/>}
         {view==='dashboard'  &&canViewDashboard&&<DashboardModule key={espActiva} catalogs={catalogs} configActs={configActs} showToast={showToast} espInicial={espActiva} bloquearEsp={!!espActiva&&espActiva!==TODAS}/>}
         {view==='informes'   &&canViewReports&&<InformesModule key={espActiva} user={u} catalogs={catalogs} configActs={configActs} maquinaria={maquinaria} showToast={showToast} espInicial={espActiva} bloquearEsp={!!espActiva&&espActiva!==TODAS}/>}
@@ -930,7 +930,6 @@ function tabsPara(user:Profile):TabDef[]{
     {key:'dashboard',  label:'Dashboard',    icono:'avance',     grupo:'seguimiento',  show:['admin','lider','tecnico','gerencia','visualizador'].includes(r), ayuda:'Avance, metas y gráficas'},
     {key:'informes',   label:'Informes',     icono:'reporte',    grupo:'seguimiento',  show:['admin','lider','tecnico','gerencia'].includes(r), ayuda:'Excel y PDF por rango de fechas'},
     // Aprobar se retiró de los menús a pedido de la obra: el reporte enviado cuenta directamente.
-    {key:'aprobacion', label:'Aprobar',      icono:'check',      grupo:'admin',        show:false, ayuda:'Revisar y aprobar los reportes del día'},
     {key:'solicitudes',label:'Solicitudes',  icono:'charla',     grupo:'admin',        show:['admin','lider'].includes(r), ayuda:'Permisos para reportar días anteriores'},
     {key:'maquinaria', label:'Maquinaria',   icono:'maquina',    grupo:'admin',        show:r==='admin', ayuda:'Equipos, estado y horas'},
     {key:'config_act', label:'Config. act.', icono:'planeacion', grupo:'admin',        show:r==='admin', ayuda:'Tipo, unidad, meta y gráfica de cada actividad'},
@@ -1223,7 +1222,7 @@ function HomeScreen({user,setView,notifs,catalogs,onEntrarEsp}:{
 // ── BARRA DE RUTA ─────────────────────────────────────────────────
 // Muestra dónde está el usuario (Forestal · Planeación, Dirección · Informes…) y cómo volver.
 const NOMBRE_VISTA:Partial<Record<AppView,string>>={insp:'Inspecciones',kit:'Inspección Kit Ambiental',registros:'Registros',zodme:'Control ZODME',planear:'Planeación',asistencia:'Asistencia',reporte:'Reporte del día',dashboard:'Dashboard',informes:'Informes',
-  aprobacion:'Aprobar',solicitudes:'Solicitudes',maquinaria:'Maquinaria',config_act:'Configurar actividades',catalogos:'Catálogos',usuarios:'Usuarios'};
+  solicitudes:'Solicitudes',maquinaria:'Maquinaria',config_act:'Configurar actividades',catalogos:'Catálogos',usuarios:'Usuarios'};
 function RutaActual({view,espActiva,catalogs,setView}:{view:AppView;espActiva:string;catalogs:Catalogs|null;setView:(v:AppView)=>void}){
   const nombre=NOMBRE_VISTA[view]; if(!nombre) return null;
   const deConfig=['solicitudes','maquinaria','config_act','catalogos','usuarios'].includes(view);
@@ -1233,7 +1232,6 @@ function RutaActual({view,espActiva,catalogs,setView}:{view:AppView;espActiva:st
   else if(view==='zodme'&&espActiva!==TODAS) padre={texto:'Registros',vista:'registros'};
   else if(espActiva===TODAS) padre={texto:'Dirección',vista:'direccion'};
   else if(espActiva){ const e=catalogs?.especialidades_actividades.find(x=>x.id===espActiva); if(e) padre={texto:e.especialidad_es,vista:'especialidad'}; }
-  else if(view==='aprobacion') padre={texto:'Configuración',vista:'configuracion'};
   if(!padre) return null;
   return(
     <nav className="no-print flex items-center gap-1.5 text-[13px] mb-3 max-w-7xl" aria-label="Ruta">
@@ -1293,61 +1291,14 @@ function ConfiguracionHub({user,setView}:{user:Profile;setView:(v:AppView)=>void
 }
 
 // ── INICIO DE UNA ESPECIALIDAD ────────────────────────────────────
-// Entrar a Forestal, Fauna, Epífitas… y tener ahí sus tareas del día.
-// Es una sola pantalla para todas: la especialidad elegida viaja a Planear, Asistencia y Reporte.
-// Ambiental: sus módulos en una cuadrícula ilustrada (Planeación, Asistencia, Reporte del día, Dashboard,
-// Informes, Inspecciones y Registros). Inspecciones y Registros son los módulos nuevos.
-function AmbientalHub({user,nombre,setView,showToast}:{user:Profile;nombre:string;setView:(v:AppView)=>void;showToast:(k:'ok'|'err'|'info',m:string)=>void}){
-  const ok=new Set(tabsPara(user).filter(t=>t.show).map(t=>t.key));
-  const e=estiloEsp(nombre);
-  const items=[
-    {key:'planear',label:'Planeación',icono:'planeacion'},
-    {key:'asistencia',label:'Asistencia',icono:'asistencia'},
-    {key:'reporte',label:'Reporte del día',icono:'reporte'},
-    {key:'dashboard',label:'Dashboard',icono:'dashboard'},
-    {key:'informes',label:'Informes',icono:'informes'},
-  ].filter(t=>ok.has(t.key as AppView)).map(t=>({...t,onClick:()=>setView(t.key as AppView)}));
-  return(
-    <div className="space-y-6 max-w-4xl mx-auto">
-      <button onClick={()=>setView('home')} className="inline-flex items-center gap-1 text-[13px] font-medium text-suave hover:text-marca"><Icono nombre="atras" className="w-4 h-4"/>Especialidades</button>
-      <section className="flex items-center gap-3">
-        <IconoEsp nombre={nombre} size={52}/>
-        <div><p className="text-[13px] text-suave">{fechaLarga()}</p><h1 className="text-2xl font-bold tracking-tight leading-tight" style={{color:e.color}}>{nombre}</h1></div>
-      </section>
-      <GrillaModulos items={[...items,
-        {key:'insp',label:'Inspecciones',icono:'inspecciones',nuevo:true,onClick:()=>setView('insp')},
-        {key:'registros',label:'Registros',icono:'registros',nuevo:true,onClick:()=>setView('registros')},
-      ]}/>
-    </div>
-  );
-}
+// Una sola pantalla para todas las especialidades (Forestal, Fauna, Ambiental…), con la cuadrícula
+// de módulos ilustrados: Planeación, Asistencia, Reporte del día, Dashboard, Informes, Inspecciones
+// y Registros. Arriba, el avance del día (3 tareas) y el botón para continuar con la siguiente.
+// Inspecciones y Registros existen para todas; los formatos se agregan uno a uno por especialidad.
+function esAmbiental(nombre:string){ return normKey(nombre||'').startsWith('ambiental'); }
 
-function InspeccionesHub({setView}:{setView:(v:AppView)=>void}){
-  return(
-    <div className="space-y-6 max-w-4xl mx-auto">
-      <KitDefs/>
-      <section><h1 className="text-2xl font-bold tracking-tight">Inspecciones</h1><p className="text-[13px] text-suave">Ambiental · los formatos se agregan uno a uno</p></section>
-      <GrillaModulos items={[{key:'kit',label:'Inspección Kit Ambiental',sub:'F-AM-517-12',icono:'kit',nuevo:true,onClick:()=>setView('kit')}]}/>
-    </div>
-  );
-}
-
-function RegistrosHub({setView}:{setView:(v:AppView)=>void}){
-  return(
-    <div className="space-y-6 max-w-4xl mx-auto">
-      <section><h1 className="text-2xl font-bold tracking-tight">Registros</h1><p className="text-[13px] text-suave">Ambiental · los formatos se agregan uno a uno</p></section>
-      <GrillaModulos items={[{key:'zodme',label:'Control ZODME',sub:'F-AM-502-12',icono:'zodme',nuevo:true,onClick:()=>setView('zodme')}]}/>
-    </div>
-  );
-}
-
-function EspecialidadHub({user,catalogs,espId,setView,showToast}:{user:Profile;catalogs:Catalogs|null;espId:string;setView:(v:AppView)=>void;showToast:(k:'ok'|'err'|'info',m:string)=>void}){
+function EspecialidadHub({user,catalogs,espId,setView}:{user:Profile;catalogs:Catalogs|null;espId:string;setView:(v:AppView)=>void;showToast:(k:'ok'|'err'|'info',m:string)=>void}){
   const esp=catalogs?.especialidades_actividades.find(e=>e.id===espId);
-  if(esp&&normKey(esp.especialidad_es||'').startsWith('ambiental')) return <AmbientalHub user={user} nombre={esp.especialidad_es} setView={setView} showToast={showToast}/>;
-  return <EspecialidadHubDia user={user} catalogs={catalogs} esp={esp} setView={setView}/>;
-}
-
-function EspecialidadHubDia({user,catalogs,esp,setView}:{user:Profile;catalogs:Catalogs|null;esp:EspAct|undefined;setView:(v:AppView)=>void}){
   const[st,setSt]=useState<{actividades:number;personas:number;reporte:boolean;asistencia:boolean}|null>(null);
   useEffect(()=>{
     if(!esp||!catalogs) return;
@@ -1360,6 +1311,7 @@ function EspecialidadHubDia({user,catalogs,esp,setView}:{user:Profile;catalogs:C
         supabase.from('actividades_programadas').select('id').eq('fecha',hoy).in('especialidad_id',ids).lte('created_at',noCacheTs()),
         supabase.from('reportes_avance').select('id').eq('fecha',hoy).in('especialidad_id',ids).lte('created_at',noCacheTs()),
       ]);
+      if(ap.error&&rp.error) throw ap.error;
       const actIds=(ap.data||[]).map((r:Record<string,unknown>)=>r.id as string);
       let personas=0, asistencia=false;
       if(actIds.length){
@@ -1371,65 +1323,91 @@ function EspecialidadHubDia({user,catalogs,esp,setView}:{user:Profile;catalogs:C
         asistencia=(as.count||0)>0;
       }
       if(vivo) setSt({actividades:actIds.length,personas,reporte:(rp.data||[]).length>0,asistencia});
-    })().catch(()=>{if(vivo)setSt({actividades:0,personas:0,reporte:false,asistencia:false});});
+    })().catch(()=>{if(vivo)setSt(null);});
     return()=>{vivo=false;};
   },[esp,catalogs]);
 
   if(!esp) return <div className="card p-6 text-center text-suave">Elige una especialidad desde el inicio.</div>;
-  const e=estiloEsp(esp.especialidad_es);
-  const visibles=tabsPara(user).filter(t=>t.show);
-  const seguimiento=visibles.filter(t=>t.grupo==='seguimiento');
-  const tareas:{key:AppView;titulo:string;ayuda:string;icono:string;hecha:boolean}[]=[
-    {key:'planear',titulo:'Planeación',ayuda:'Qué se hace, dónde y con quién',icono:'planeacion',hecha:!!st&&st.actividades>0},
-    {key:'asistencia',titulo:'Asistencia',ayuda:'Quién llegó realmente',icono:'asistencia',hecha:!!st&&st.asistencia},
-    {key:'reporte',titulo:'Reporte del día',ayuda:'Avance, condiciones y novedades',icono:'reporte',hecha:!!st&&st.reporte},
-  ];
+  const nombre=esp.especialidad_es;
+  const e=estiloEsp(nombre);
+  const ok=new Set(tabsPara(user).filter(t=>t.show).map(t=>t.key));
+  const tareas=[
+    {key:'planear' as AppView,titulo:'Planeación',hecha:!!st&&st.actividades>0},
+    {key:'asistencia' as AppView,titulo:'Asistencia',hecha:!!st&&st.asistencia},
+    {key:'reporte' as AppView,titulo:'Reporte del día',hecha:!!st&&st.reporte},
+  ].filter(t=>ok.has(t.key));
   const siguiente=tareas.find(t=>!t.hecha);
   const hechas=tareas.filter(t=>t.hecha).length;
+  const estadoDe=(k:AppView):Partial<Pick<ModuloItem,'estado'|'sub'>>=>{
+    const t=tareas.find(x=>x.key===k); if(!t||!st) return {};
+    return t.hecha?{estado:'hecha',sub:'Hecha hoy'}:{estado:siguiente?.key===k?'siguiente':'pendiente',sub:'Pendiente hoy'};
+  };
+  const ambiental=esAmbiental(nombre);
+  const items:ModuloItem[]=[
+    ...([
+      {key:'planear',label:'Planeación',icono:'planeacion'},
+      {key:'asistencia',label:'Asistencia',icono:'asistencia'},
+      {key:'reporte',label:'Reporte del día',icono:'reporte'},
+      {key:'dashboard',label:'Dashboard',icono:'dashboard'},
+      {key:'informes',label:'Informes',icono:'informes'},
+    ] as {key:AppView;label:string;icono:string}[]).filter(t=>ok.has(t.key)).map(t=>({...t,...estadoDe(t.key),onClick:()=>setView(t.key)})),
+    {key:'insp',label:'Inspecciones',icono:'inspecciones',sub:ambiental?undefined:'Sin formatos aún',vacio:!ambiental,onClick:()=>setView('insp')},
+    {key:'registros',label:'Registros',icono:'registros',sub:ambiental?undefined:'Sin formatos aún',vacio:!ambiental,onClick:()=>setView('registros')},
+  ];
   return(
-    <div className="space-y-5 max-w-3xl mx-auto">
+    <div className="space-y-6 max-w-4xl mx-auto">
       <button onClick={()=>setView('home')} className="inline-flex items-center gap-1 text-[13px] font-medium text-suave hover:text-marca"><Icono nombre="atras" className="w-4 h-4"/>Especialidades</button>
       <section className="flex items-center gap-3">
-        <IconoEsp nombre={esp.especialidad_es} size={52}/>
-        <div><p className="text-[13px] text-suave">{fechaLarga()}</p><h1 className="text-2xl font-bold tracking-tight leading-tight" style={{color:e.color}}>{esp.especialidad_es}</h1></div>
+        <IconoEsp nombre={nombre} size={52}/>
+        <div><p className="text-[13px] text-suave">{fechaLarga()}</p><h1 className="text-2xl font-bold tracking-tight leading-tight" style={{color:e.color}}>{nombre}</h1></div>
       </section>
-      {visibles.some(t=>t.grupo==='dia')&&<section className="card p-4">
-        <div className="flex items-center gap-4">
-          <div className="relative w-14 h-14 shrink-0" role="img" aria-label={`${hechas} de 3 tareas`}>
-            <svg viewBox="0 0 56 56" className="w-14 h-14 -rotate-90"><circle cx="28" cy="28" r="23" fill="none" stroke="#edf0f5" strokeWidth="7"/><circle cx="28" cy="28" r="23" fill="none" stroke={hechas===3?'#1d7a46':'#003b7a'} strokeWidth="7" strokeLinecap="round" strokeDasharray={`${(hechas/3)*144.5} 144.5`}/></svg>
-            <span className="absolute inset-0 grid place-items-center text-sm font-extrabold">{hechas}/3</span>
+      {tareas.length>0&&(
+        <section className="card p-4 flex flex-wrap items-center gap-4">
+          <div className="relative w-14 h-14 shrink-0" role="img" aria-label={`${hechas} de ${tareas.length} tareas de hoy`}>
+            <svg viewBox="0 0 56 56" className="w-14 h-14 -rotate-90"><circle cx="28" cy="28" r="23" fill="none" stroke="#edf0f5" strokeWidth="7"/><circle cx="28" cy="28" r="23" fill="none" stroke={hechas===tareas.length?'#1d7a46':'#003b7a'} strokeWidth="7" strokeLinecap="round" strokeDasharray={`${(hechas/tareas.length)*144.5} 144.5`}/></svg>
+            <span className="absolute inset-0 grid place-items-center text-sm font-extrabold">{hechas}/{tareas.length}</span>
           </div>
-          <div className="min-w-0">
-            <p className="font-bold">{!st?'Cargando…':hechas===3?'Día completo':`${3-hechas} tarea${3-hechas>1?'s':''} por hacer`}</p>
-            {st&&<p className="text-[13px] text-suave">{st.actividades} actividades · {st.personas} personas planeadas hoy</p>}
+          <div className="min-w-0 flex-1">
+            <p className="font-bold">{!st?'Revisando el día…':hechas===tareas.length?'Día completo':`${tareas.length-hechas} ${tareas.length-hechas>1?'tareas':'tarea'} por hacer hoy`}</p>
+            {st&&<p className="text-[13px] text-suave">{st.actividades} {st.actividades===1?'actividad':'actividades'} · {st.personas} {st.personas===1?'persona planeada':'personas planeadas'} hoy</p>}
           </div>
-        </div>
-        <ol className="mt-4 divide-y divide-linea border-t border-linea">
-          {tareas.map(t=>(
-            <li key={t.key}>
-              <button onClick={()=>setView(t.key)} className="w-full flex items-center gap-3 py-3.5 text-left group">
-                <span className={`grid place-items-center w-10 h-10 rounded-xl shrink-0 ${t.hecha?'bg-verde-claro text-verde':siguiente?.key===t.key?'bg-sol text-sol-osc':'bg-fondo text-suave'}`}><Icono nombre={t.hecha?'check':t.icono}/></span>
-                <span className="flex-1 min-w-0"><span className="block font-semibold group-hover:text-marca">{t.titulo}</span><span className="block text-[13px] text-suave">{t.ayuda}</span></span>
-                {st&&<span className={t.hecha?'badge-aprobado':'badge-pendiente'}>{t.hecha?'Hecha':'Pendiente'}</span>}
-              </button>
-            </li>
-          ))}
-        </ol>
-        {st&&siguiente&&<button onClick={()=>setView(siguiente.key)} className="btn-sol w-full !min-h-[50px] !text-base mt-1">Continuar con {siguiente.titulo.toLowerCase()}<Icono nombre="adelante" className="w-5 h-5"/></button>}
-      </section>}
-      {seguimiento.length>0&&(
-        <section>
-          <h2 className="text-xs font-bold uppercase tracking-wide text-suave mb-2.5">Seguimiento de {esp.especialidad_es}</h2>
-          <div className="grid grid-cols-2 gap-2.5">
-            {seguimiento.map(t=>(
-              <button key={t.key} onClick={()=>setView(t.key)} className="card p-3.5 flex items-center gap-3 text-left hover:shadow-md">
-                <span className={`grid place-items-center w-10 h-10 rounded-xl shrink-0 ${t.key==='dashboard'?'bg-bosque text-sol':'bg-marca-claro text-marca'}`}><Icono nombre={t.icono}/></span>
-                <span><span className="block font-semibold text-sm">{t.label}</span><span className="block text-xs text-suave">{t.ayuda}</span></span>
-              </button>
-            ))}
-          </div>
+          {st&&siguiente&&<button onClick={()=>setView(siguiente.key)} className="btn-sol w-full sm:w-auto !min-h-[46px]">Continuar con {siguiente.titulo.toLowerCase()}<Icono nombre="adelante" className="w-5 h-5"/></button>}
         </section>
       )}
+      <GrillaModulos items={items}/>
+    </div>
+  );
+}
+
+function SinFormatos({tipo,esp}:{tipo:'inspección'|'registro';esp:string}){
+  return(
+    <div className="card p-6 text-center space-y-2 border-dashed">
+      <div className="mx-auto kit-app-ic opacity-60 grayscale"><svg viewBox="0 0 64 64" aria-hidden="true" dangerouslySetInnerHTML={{__html:ICONOS_MODULO[tipo==='inspección'?'inspecciones':'registros']||''}}/></div>
+      <p className="font-bold">Todavía no hay formatos de {tipo} para {esp}</p>
+      <p className="text-[13px] text-suave max-w-md mx-auto">Se agregan uno a uno, como el Kit Ambiental y el Control ZODME. Envía el formato oficial (Excel o PDF) y se convierte en un módulo que funciona sin señal.</p>
+    </div>
+  );
+}
+
+function InspeccionesHub({setView,esp}:{setView:(v:AppView)=>void;esp:string}){
+  return(
+    <div className="space-y-6 max-w-4xl mx-auto">
+      <KitDefs/>
+      <section><h1 className="text-2xl font-bold tracking-tight">Inspecciones</h1><p className="text-[13px] text-suave">{esp||'Especialidad'} · los formatos se agregan uno a uno</p></section>
+      {esAmbiental(esp)
+        ?<GrillaModulos items={[{key:'kit',label:'Inspección Kit Ambiental',sub:'F-AM-517-12',icono:'kit',nuevo:true,onClick:()=>setView('kit')}]}/>
+        :<SinFormatos tipo="inspección" esp={esp||'esta especialidad'}/>}
+    </div>
+  );
+}
+
+function RegistrosHub({setView,esp}:{setView:(v:AppView)=>void;esp:string}){
+  return(
+    <div className="space-y-6 max-w-4xl mx-auto">
+      <section><h1 className="text-2xl font-bold tracking-tight">Registros</h1><p className="text-[13px] text-suave">{esp||'Especialidad'} · los formatos se agregan uno a uno</p></section>
+      {esAmbiental(esp)
+        ?<GrillaModulos items={[{key:'zodme',label:'Control ZODME',sub:'F-AM-502-12',icono:'zodme',nuevo:true,onClick:()=>setView('zodme')}]}/>
+        :<SinFormatos tipo="registro" esp={esp||'esta especialidad'}/>}
     </div>
   );
 }
@@ -3736,261 +3714,6 @@ function ReporteModule({user,catalogs,maquinaria,configActs,showToast,setView,es
   );
 }
 
-// ── APROBACIÓN ────────────────────────────────────────────────────
-function AprobacionModule({user,catalogs,configActs,showToast,onRefreshNotifs}:{
-  user:Profile; catalogs:Catalogs|null; configActs:ConfigAct[];
-  showToast:(k:'ok'|'err'|'info',m:string)=>void; onRefreshNotifs:()=>void;
-}){
-  const[fecha,setFecha]=useState(today());
-  const[espId,setEspId]=useState('');
-  const[reportes,setReportes]=useState<Record<string,unknown>[]>([]);
-  const[avances,setAvances]=useState<Record<string,unknown>[]>([]);
-  const[cualAprob,setCualAprob]=useState<Record<string,unknown>[]>([]);
-  const[adicAprob,setAdicAprob]=useState<Record<string,unknown>[]>([]);
-  const[aprobadas,setAprobadas]=useState<Set<string>>(new Set());
-  const[rechazadas,setRechazadas]=useState<Set<string>>(new Set());
-  const[motivos,setMotivos]=useState<Record<string,string>>({});
-  const[saving,setSaving]=useState(false);
-  const[loading,setLoading]=useState(false);
-  const[pendientes,setPendientes]=useState<Record<string,unknown>[]>([]);
-  const[loadingPend,setLoadingPend]=useState(false);
-  const espList=useMemo(()=>catalogs?uniqueEsp(catalogs.especialidades_actividades):[],[catalogs]);
-
-  async function cargar(){
-    if(!fecha||!espId){showToast('err','Selecciona fecha y especialidad');return;}
-    setLoading(true);
-    try{
-      const{data:repsRaw}=await supabase.from('reportes_avance').select('*').eq('fecha',fecha).eq('especialidad_id',espId).eq('estado','borrador');
-      // reportes_avance.estado no admite 'rechazado' (constraint de la base); un rechazo se
-      // registra solo en aprobacion_informes y el reporte se queda en 'borrador' para siempre.
-      // Hay que excluirlo aqui a mano o reaparece como pendiente de decision cada vez.
-      const reps=await excluirRechazados(repsRaw as Record<string,unknown>[]|null);
-      const repIds=(reps||[]).map((r:Record<string,unknown>)=>r.id as string);
-      const avs=repIds.length?(await supabase.from('avance_diario').select('*').in('reporte_id',repIds)).data||[]:[];
-      const adics=repIds.length?(await supabase.from('actividades_adicionales_reporte').select('*').in('reporte_id',repIds)).data||[]:[];
-      const avD=avs as Record<string,unknown>[];
-      setReportes(reps||[]);
-      setAvances(avD.filter(a=>a.unidad!=='cualitativo'));
-      setCualAprob(avD.filter(a=>a.unidad==='cualitativo'));
-      setAdicAprob(adics as Record<string,unknown>[]);
-      setAprobadas(new Set()); setRechazadas(new Set()); setMotivos({});
-    } catch(e:unknown){ showToast('err',(e as Error)?.message||'Error'); }
-    finally{ setLoading(false); }
-  }
-
-  async function cargarPendientes(){
-    setLoadingPend(true);
-    try{
-      const{data:pendsRaw}=await supabase.from('reportes_avance').select('id,fecha,especialidad_id,estado,usuario_nombre,created_at,especialidades_actividades(especialidad_es)').in('estado',['borrador','enviado']).order('fecha',{ascending:false});
-      const pends=await excluirRechazados(pendsRaw as Record<string,unknown>[]|null);
-      setPendientes(pends);
-    } catch{ setPendientes([]); }
-    finally{ setLoadingPend(false); }
-  }
-  useEffect(()=>{cargarPendientes();},[]);
-
-  async function aprobarMultiples(ids:string[]){
-    if(!window.confirm(`¿Aprobar ${ids.length} reportes enviados?`)) return;
-    await supabase.from('reportes_avance').update({estado:'aprobado',aprobado_por:user.id,aprobado_en:new Date().toISOString()}).in('id',ids);
-    await supabase.from('aprobacion_informes').insert(ids.map(id=>({reporte_id:id,aprobado_por:user.id,estado:'aprobado',version:1})));
-    showToast('ok',`${ids.length} reportes aprobados`);
-    cargarPendientes();
-  }
-
-  const actividadesConReps=useMemo(()=>{
-    const acts=new Map<string,{actividad_id:string;cuadrillas:{reporte_id:string;usuario_nombre:string;areas:{area_id:string;cantidad:number;unidad:string}[];total:number}[]}>();
-    avances.forEach((av)=>{
-      const actId=av.actividad_id as string;
-      if(!acts.has(actId)) acts.set(actId,{actividad_id:actId,cuadrillas:[]});
-      const entry=acts.get(actId)!;
-      const rep=reportes.find(r=>r.id===av.reporte_id);
-      const repId=av.reporte_id as string;
-      let cuad=entry.cuadrillas.find(c=>c.reporte_id===repId);
-      if(!cuad){cuad={reporte_id:repId,usuario_nombre:(rep?.usuario_nombre as string)||'Técnico',areas:[],total:0};entry.cuadrillas.push(cuad);}
-      cuad.areas.push({area_id:av.area_id as string,cantidad:parseFloat(String(av.cantidad||0)),unidad:av.unidad as string});
-      cuad.total+=parseFloat(String(av.cantidad||0));
-    });
-    reportes.forEach(r=>{
-      if(!avances.some(av=>av.reporte_id===r.id)){
-        if(!acts.has('sin_avance')) acts.set('sin_avance',{actividad_id:'',cuadrillas:[]});
-        acts.get('sin_avance')!.cuadrillas.push({reporte_id:r.id as string,usuario_nombre:r.usuario_nombre as string,areas:[],total:0});
-      }
-    });
-    return Array.from(acts.values());
-  },[avances,reportes]);
-
-  const consolidado=useMemo(()=>{
-    const c:Record<string,number>={};
-    actividadesConReps.forEach(act=>{
-      act.cuadrillas.filter(cu=>aprobadas.has(cu.reporte_id)).forEach(cu=>{c[act.actividad_id]=(c[act.actividad_id]||0)+cu.total;});
-    });
-    return c;
-  },[actividadesConReps,aprobadas]);
-
-  function toggleAp(id:string){setAprobadas(p=>{const n=new Set(p);if(n.has(id))n.delete(id);else{n.add(id);setRechazadas(r=>{const nr=new Set(r);nr.delete(id);return nr;});}return n;});}
-  function toggleRe(id:string){setRechazadas(p=>{const n=new Set(p);if(n.has(id))n.delete(id);else{n.add(id);setAprobadas(a=>{const na=new Set(a);na.delete(id);return na;});}return n;});}
-
-  async function enviar(){
-    const toAp=Array.from(aprobadas);const toRe=Array.from(rechazadas);
-    if(!toAp.length&&!toRe.length){showToast('err','Sin decisiones');return;}
-    for(const id of toRe){if(!motivos[id]){showToast('err','Indica el motivo de rechazo para todos los rechazados');return;}}
-    if(!window.confirm(`¿Confirmar? ${toAp.length} aprobados · ${toRe.length} rechazados`)) return;
-    setSaving(true);
-    try{
-      if(toAp.length){
-        await supabase.from('reportes_avance').update({estado:'aprobado',aprobado_por:user.id,aprobado_en:new Date().toISOString()}).in('id',toAp);
-        await supabase.from('aprobacion_informes').insert(toAp.map(id=>({reporte_id:id,aprobado_por:user.id,estado:'aprobado',version:1})));
-        const rA=reportes.filter(r=>toAp.includes(r.id as string));
-        if(rA.length) try{await supabase.from('notificaciones').insert(rA.map(r=>({usuario_id:r.usuario_id,tipo:'aprobado',titulo:'Reporte aprobado ✅',mensaje:`Tu reporte del ${fecha} fue aprobado por ${user.nombre}`,data:{reporte_id:r.id}})));}catch{}
-      }
-      if(toRe.length){
-        await supabase.from('aprobacion_informes').insert(toRe.map(id=>({reporte_id:id,aprobado_por:user.id,estado:'rechazado',version:1,comentarios:motivos[id]||''})));
-        const rR=reportes.filter(r=>toRe.includes(r.id as string));
-        if(rR.length) try{await supabase.from('notificaciones').insert(rR.map(r=>({usuario_id:r.usuario_id,tipo:'rechazado',titulo:'Reporte rechazado ❌',mensaje:`Tu reporte del ${fecha} fue rechazado. Motivo: ${motivos[r.id as string]||'Ver detalles'}`,data:{reporte_id:r.id}})));}catch{}
-      }
-      showToast('ok',`✅ ${toAp.length} aprobados · ❌ ${toRe.length} rechazados`);
-      onRefreshNotifs(); await cargar();
-    } catch(e:unknown){ showToast('err',(e as Error)?.message||'Error'); }
-    finally{ setSaving(false); }
-  }
-
-  const areaMap=useMemo(()=>{const m:Record<string,string>={};(catalogs?.areas||[]).forEach(a=>{m[a.id]=a.area_es;});return m;},[catalogs]);
-
-  return(
-    <div className="space-y-4">
-      {/* REPORTES PENDIENTES */}
-      <div className="card p-4">
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="font-bold text-[#003b7a]">🕐 Reportes pendientes de aprobación{pendientes.length>0&&<span className="ml-2 bg-red-500 text-white text-xs font-bold px-2 py-0.5 rounded-full">{pendientes.length}</span>}</h3>
-          <button className="btn-secondary text-xs" onClick={cargarPendientes}>🔄 Actualizar</button>
-        </div>
-        {loadingPend&&<div className="text-sm text-slate-500">Cargando...</div>}
-        {!loadingPend&&pendientes.length===0&&<div className="text-sm text-slate-500 italic text-center py-4">✅ No hay reportes pendientes de aprobación</div>}
-        {!loadingPend&&pendientes.length>0&&(
-          <div className="space-y-2">
-            {pendientes.map(rep=>{
-              const esp=(rep.especialidades_actividades as Record<string,string>)?.especialidad_es||'—';
-              const estado=rep.estado as string;
-              return(
-                <div key={rep.id as string} className="flex items-center justify-between border border-slate-200 rounded-xl p-3 hover:border-[#003b7a] hover:bg-blue-50 transition-all cursor-pointer" onClick={()=>{setFecha(rep.fecha as string);setEspId(rep.especialidad_id as string);}}>
-                  <div>
-                    <div className="font-bold text-sm text-[#003b7a]">{esp}</div>
-                    <div className="text-xs text-slate-500 mt-0.5">📅 {rep.fecha as string} · 👤 {rep.usuario_nombre as string}</div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className={`text-xs font-bold px-2 py-1 rounded-full ${estado==='enviado'?'bg-blue-100 text-blue-700':'bg-amber-100 text-amber-700'}`}>{estado==='enviado'?'📤 Enviado':'📝 Borrador'}</span>
-                    <span className="text-xs text-blue-600 font-medium">Ver →</span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-        {pendientes.filter(p=>(p as Record<string,unknown>).estado==='enviado').length>1&&(
-          <div className="mt-3 pt-3 border-t border-slate-200">
-            <button className="btn-primary text-sm w-full" onClick={()=>{const ids=pendientes.filter(p=>(p as Record<string,unknown>).estado==='enviado').map(p=>(p as Record<string,unknown>).id as string);aprobarMultiples(ids);}}>
-              ✅ Aprobar todos los enviados ({pendientes.filter(p=>(p as Record<string,unknown>).estado==='enviado').length})
-            </button>
-          </div>
-        )}
-      </div>
-
-      <div className="card p-4 flex gap-3 items-end flex-wrap">
-        <div className="flex-1 min-w-[140px]"><label className="label">Fecha</label><input type="date" className="input" value={fecha} onChange={e=>setFecha(e.target.value)}/></div>
-        <div className="flex-1 min-w-[180px]"><label className="label">Especialidad</label><select className="select" value={espId} onChange={e=>setEspId(e.target.value)}><option value="">— Seleccionar —</option>{espList.map(e=><option key={e.id} value={e.id}>{e.especialidad_es}</option>)}</select></div>
-        <button className="btn-primary" onClick={cargar} disabled={loading}>{loading?'Cargando…':'Cargar reportes'}</button>
-      </div>
-      {reportes.length>0&&(
-        <>
-          <div className="card p-4 border-2 border-[#003b7a]">
-            <h3 className="font-bold text-[#003b7a] mb-3">📊 Consolidado en tiempo real</h3>
-            <div className="flex items-center gap-4 mb-4">
-              <span className="text-sm font-medium"><strong>{aprobadas.size}</strong> de <strong>{reportes.length}</strong> aprobados</span>
-              <div className="flex-1 progress-bar"><div className="progress-fill-blue transition-all duration-300" style={{width:`${reportes.length>0?Math.round(aprobadas.size/reportes.length*100):0}%`}}/></div>
-              <span className="text-sm font-bold text-[#003b7a]">{reportes.length>0?Math.round(aprobadas.size/reportes.length*100):0}%</span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {actividadesConReps.filter(a=>a.actividad_id).map(act=>{
-                const actRow=catalogs?.especialidades_actividades.find(e=>e.id===act.actividad_id);
-                const cfg=configActs.find(c=>c.actividad_id===act.actividad_id);
-                const total=consolidado[act.actividad_id]||0;
-                const pct=cfg?.meta_total&&cfg.tiene_meta?Math.min(100,Math.round(total/cfg.meta_total*100)):null;
-                return(
-                  <div key={act.actividad_id} className="bg-[#e6eef7] rounded-lg p-3">
-                    <div className="text-sm font-semibold text-[#003b7a] truncate">{actRow?.actividad_es||act.actividad_id}</div>
-                    <div className="text-2xl font-bold text-[#003b7a] my-1">{total.toFixed(0)} <span className="text-sm font-normal text-slate-500">{cfg?.unidad_es||'und'}</span></div>
-                    {pct!==null&&(<><div className="progress-bar"><div className="progress-fill-blue" style={{width:`${pct}%`}}/></div><div className="text-xs text-slate-500 mt-1">{pct}% de {cfg?.meta_total} {cfg?.unidad_es}</div></>)}
-                    <div className="text-xs text-emerald-600 mt-1">{act.cuadrillas.filter(c=>aprobadas.has(c.reporte_id)).length}/{act.cuadrillas.length} cuadrillas</div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-          {actividadesConReps.map(act=>{
-            const actRow=catalogs?.especialidades_actividades.find(e=>e.id===act.actividad_id);
-            const cfg=configActs.find(x=>x.actividad_id===act.actividad_id);
-            return(
-              <div key={act.actividad_id||'sin'} className="card p-4">
-                <h4 className="font-bold text-[#003b7a] mb-3">{actRow?.actividad_es||'Reportes sin avance'}</h4>
-                <div className="space-y-3">
-                  {act.cuadrillas.map(c=>{
-                    const isAp=aprobadas.has(c.reporte_id);const isRe=rechazadas.has(c.reporte_id);
-                    return(
-                      <div key={c.reporte_id} className={`border rounded-lg p-3 transition-all ${isAp?'border-emerald-400 bg-emerald-50':isRe?'border-rose-400 bg-rose-50':'border-slate-200'}`}>
-                        <div className="flex items-start justify-between gap-2 flex-wrap mb-2">
-                          <div>
-                            <div className="font-medium text-sm">{c.usuario_nombre}</div>
-                            {c.areas.length>0&&<div className="text-xs text-slate-500 mt-0.5">{c.areas.map(a=>`${areaMap[a.area_id]||a.area_id}: ${a.cantidad} ${a.unidad}`).join(' · ')}</div>}
-                            {c.total>0&&<div className="text-base font-bold text-[#003b7a] mt-1">Total: {c.total} {cfg?.unidad_es||'und'}</div>}
-                          </div>
-                          <div className="flex gap-4">
-                            <label className="flex items-center gap-1.5 cursor-pointer select-none"><input type="checkbox" checked={isAp} onChange={()=>toggleAp(c.reporte_id)} className="w-4 h-4 accent-emerald-600"/><span className="text-xs font-semibold text-emerald-700">✓ Aprobar</span></label>
-                            <label className="flex items-center gap-1.5 cursor-pointer select-none"><input type="checkbox" checked={isRe} onChange={()=>toggleRe(c.reporte_id)} className="w-4 h-4 accent-rose-600"/><span className="text-xs font-semibold text-rose-700">✗ Rechazar</span></label>
-                          </div>
-                        </div>
-                        {cualAprob.filter(a=>a.reporte_id===c.reporte_id).length>0&&(
-                          <div className="mt-2 space-y-1">
-                            <div className="text-xs font-semibold text-purple-700 mb-1">📋 Actividades cualitativas</div>
-                            {cualAprob.filter(a=>a.reporte_id===c.reporte_id).map((a,i)=>{
-                              const aRq=catalogs?.especialidades_actividades.find(e=>e.id===(a.actividad_id as string));
-                              return(<div key={i} className="bg-purple-50 border border-purple-200 rounded p-2">
-                                <div className="font-semibold text-xs text-purple-800">{aRq?.actividad_es||'Actividad'}</div>
-                                <div className="text-xs text-slate-600 mt-0.5">{a.observacion_es as string}</div>
-                              </div>);
-                            })}
-                          </div>
-                        )}
-                        {adicAprob.filter(a=>a.reporte_id===c.reporte_id).length>0&&(
-                          <div className="mt-2 space-y-1">
-                            <div className="text-xs font-semibold text-indigo-700 mb-1">➕ Actividades adicionales</div>
-                            {adicAprob.filter(a=>a.reporte_id===c.reporte_id).map((a,i)=>(
-                              <div key={i} className="bg-indigo-50 border border-indigo-200 rounded p-2">
-                                <div className="font-semibold text-xs text-indigo-800">{a.nombre as string}</div>
-                                <div className="text-xs text-slate-600 mt-0.5">{a.descripcion_ejecutado as string}</div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                        {isRe&&<input className="input text-xs mt-2" placeholder="Motivo del rechazo (obligatorio)…" value={motivos[c.reporte_id]||''} onChange={e=>setMotivos(m=>({...m,[c.reporte_id]:e.target.value}))}/>}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })}
-          <div className="card p-4 flex gap-3 flex-wrap items-center justify-between">
-            <div className="text-sm text-slate-600"><strong>{aprobadas.size}</strong> aprobar · <strong>{rechazadas.size}</strong> rechazar</div>
-            <button className="btn-success" disabled={saving||(!aprobadas.size&&!rechazadas.size)} onClick={enviar}>{saving?'Procesando…':'📤 Enviar decisiones'}</button>
-          </div>
-        </>
-      )}
-      {!loading&&!reportes.length&&espId&&<div className="card p-6 text-center text-slate-500">Sin reportes pendientes.</div>}
-      {!espId&&<div className="card p-6 text-center text-slate-500">Selecciona una especialidad y fecha.</div>}
-    </div>
-  );
-}
-
 // ── SOLICITUDES ───────────────────────────────────────────────────
 function SolicitudesModule({user,catalogs,showToast}:{user:Profile;catalogs:Catalogs|null;showToast:(k:'ok'|'err'|'info',m:string)=>void}){
   const[solicitudes,setSolicitudes]=useState<Record<string,unknown>[]>([]);
@@ -4643,7 +4366,6 @@ function InformesModule({user,catalogs,configActs,maquinaria,showToast,espInicia
   const[incluirPersonal,setIncluirPersonal]=useState(false);
   const[incluirMaquinaria,setIncluirMaquinaria]=useState(false);
   const[modo,setModo]=useState<'resumen'|'detallado'>('resumen');
-  const[soloAp]=useState(false); // "Solo aprobados" se retiró junto con Aprobar
   const[data,setData]=useState<Record<string,unknown>|null>(null);
   const[loading,setLoading]=useState(false);
   const{url:mapaUrl}=useMapaUrl();
@@ -4687,8 +4409,6 @@ function InformesModule({user,catalogs,configActs,maquinaria,showToast,espInicia
     try{
       let qR=supabase.from('reportes_avance').select('*').gte('fecha',fechaIni).lte('fecha',fechaFin);
       if(espIds.length) qR=qR.in('especialidad_id',espIds);
-      if(soloAp) qR=qR.eq('estado','aprobado');
-      if(user.rol==='cliente') qR=qR.eq('estado','aprobado');
       const{data:repsRaw}=await qR;
       // Un reporte rechazado se queda en estado 'borrador' (la base no admite 'rechazado' en
       // reportes_avance) — sin excluirlo aquí, sus cantidades seguirían sumando al acumulado
@@ -4903,7 +4623,7 @@ function InformesModule({user,catalogs,configActs,maquinaria,showToast,espInicia
 
     const html=`<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>Informe PDS 360</title><style>${css}</style></head><body>
     <h1>Powerchina · PDS 360 — Informe de Avance</h1>
-    <p class="sub">Período: <strong>${fechaIni}</strong> al <strong>${fechaFin}</strong>${soloAp?' · Solo aprobados':''}</p>
+    <p class="sub">Período: <strong>${fechaIni}</strong> al <strong>${fechaFin}</strong></p>
     <div class="kpis">
       <div class="kpi"><div class="kpi-val">${(resumen.dias as number)||0}</div><div class="kpi-lbl">Reportes</div></div>
       <div class="kpi"><div class="kpi-val">${(resumen.horas_hombre as number)||0}h</div><div class="kpi-lbl">Horas-hombre</div></div>

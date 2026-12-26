@@ -60,17 +60,19 @@ function ArteSVG({clave,className}:{clave:string;className?:string}){
   return <svg viewBox="0 0 120 120" aria-hidden="true" className={className} dangerouslySetInnerHTML={{__html:ARTE_KIT[clave]||''}}/>;
 }
 
-export interface ModuloItem{ key:string; label:string; icono:string; sub?:string; nuevo?:boolean; onClick:()=>void }
+export interface ModuloItem{ key:string; label:string; icono:string; sub?:string; nuevo?:boolean; estado?:'hecha'|'pendiente'|'siguiente'; vacio?:boolean; onClick:()=>void }
 /** Cuadrícula de módulos con íconos ilustrados (Ambiental e Inspecciones). */
 export function GrillaModulos({items}:{items:ModuloItem[]}){
   return(
     <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-7 gap-x-3 gap-y-6">
       {items.map(it=>(
         <button key={it.key} onClick={it.onClick} className="flex flex-col items-center gap-2 text-center text-[13.5px] font-semibold group">
-          <span className={`kit-app-ic ${it.nuevo?'nuevo':''} group-hover:shadow-lg transition`}>
+          <span className={`kit-app-ic relative ${it.nuevo?'nuevo':''} ${it.vacio?'opacity-55 grayscale':''} ${it.estado==='siguiente'?'outline outline-[3px] outline-sol outline-offset-[3px]':''} group-hover:shadow-lg transition`}>
             <svg viewBox="0 0 64 64" aria-hidden="true" dangerouslySetInnerHTML={{__html:ICONOS_MODULO[it.icono]||''}}/>
+            {it.estado==='hecha'&&<span className="kit-estado absolute -top-1.5 -right-1.5 grid place-items-center w-6 h-6 rounded-full bg-verde text-white ring-2 ring-white" aria-label="Hecha"><Icono nombre="check" className="w-3.5 h-3.5"/></span>}
+            {it.estado&&it.estado!=='hecha'&&<span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-sol ring-2 ring-white" aria-label="Pendiente hoy"/>}
           </span>
-          <span className="leading-tight">{it.label}{it.sub&&<span className="block font-medium text-suave text-[12px]">{it.sub}</span>}</span>
+          <span className="leading-tight">{it.label}{it.sub&&<span className={`block font-medium text-[12px] ${it.estado==='hecha'?'text-verde':it.estado?'text-sol-osc':'text-suave'}`}>{it.sub}</span>}</span>
         </button>
       ))}
     </div>
