@@ -1,5 +1,6 @@
 // lib/supabase.ts
 import { createClient } from '@supabase/supabase-js';
+import { conConsultasCompletas } from './consultasCompletas';
 
 const supabaseUrl  = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const supabaseAnon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
@@ -26,7 +27,7 @@ const fetchConLimite: typeof fetch = (entrada, init) => {
 };
 
 export const supabase = createClient(supabaseUrl, supabaseAnon, {
-  global: { fetch: fetchConLimite },
+  global: { fetch: conConsultasCompletas(fetchConLimite) },   // sin tope de 1.000 filas; cada página con su límite de espera
   auth: {
     persistSession:    true,
     autoRefreshToken:  true,   // FIX ERROR 2: sesión nunca expira mientras usa la app
@@ -43,4 +44,6 @@ export interface Profile {
   rol:             UserRole;
   especialidad_id?: string;
   activo:          boolean;
+  /** Administrador principal: único que crea usuarios y cambia roles. Solo se marca desde el servidor. */
+  superadmin?:     boolean;
 }

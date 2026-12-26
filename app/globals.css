@@ -113,6 +113,7 @@ html, body { height: 100%; }
 .kit-app-ic{width:84px;height:84px;border-radius:20px;background:#fff;display:grid;place-items:center;box-shadow:0 6px 18px -8px rgba(15,23,41,.25),0 1px 2px rgba(15,23,41,.06)}
 .kit-app-ic svg{width:52px;height:52px}
 .kit-app-ic svg *{mix-blend-mode:multiply}
+.kit-app-ic .kit-estado svg{width:14px;height:14px}.kit-app-ic .kit-estado svg *{mix-blend-mode:normal}
 .kit-app-ic.nuevo{outline:2px dashed #ffd23f;outline-offset:3px}
 @media(max-width:420px){.kit-app-ic{width:72px;height:72px}.kit-app-ic svg{width:44px;height:44px}}
 @media(prefers-reduced-motion:reduce){.kit3d-holo,.kit3d-holo.in,.kit3d-holo svg,.kit3d-scan{animation:none}}
