@@ -13,15 +13,15 @@
 drop index if exists public.avance_diario_actividad_idx;
 drop index if exists public.avance_diario_fecha_idx;
 drop index if exists public.reportes_avance_fecha_idx;
+drop index if exists public.act_prog_programacion_idx;   -- ya existe idx_actprog_prog
+drop index if exists public.reportes_avance_esp_idx;     -- ya existe idx_rep_esp
 
 -- 2) Llaves foráneas más consultadas
 create index if not exists asistencia_real_reporte_idx      on public.asistencia_real (reporte_id);
 create index if not exists asistencia_real_actividad_idx    on public.asistencia_real (actividad_id);
 create index if not exists avance_diario_reporte_idx        on public.avance_diario (reporte_id);
 create index if not exists personal_asignado_actprog_idx    on public.personal_asignado (actividad_programada_id);
-create index if not exists act_prog_programacion_idx        on public.actividades_programadas (programacion_id);
 create index if not exists act_prog_especialidad_fecha_idx  on public.actividades_programadas (especialidad_id, fecha);
-create index if not exists reportes_avance_esp_idx          on public.reportes_avance (especialidad_id);
 create index if not exists suspensiones_clima_reporte_idx   on public.suspensiones_clima (reporte_id);
 create index if not exists incidentes_seg_reporte_idx       on public.incidentes_seg (reporte_id);
 create index if not exists novedades_maq_reporte_idx        on public.novedades_maquinaria (reporte_id);

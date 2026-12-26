@@ -3073,6 +3073,7 @@ function ReporteModule({user,catalogs,maquinaria,configActs,showToast,setView,es
     }
     setSaving(true);
     let rid:string|null=null;
+    let avisoAsis='';
     try{
       const{data:existingRaw}=await supabase.from('reportes_avance').select('id')
         .eq('fecha',fecha).eq('usuario_id',user.id).eq('especialidad_id',espId).in('estado',['borrador','aprobado']);
@@ -3107,11 +3108,13 @@ function ReporteModule({user,catalogs,maquinaria,configActs,showToast,setView,es
           if(!asistencia.length) return{error:null};
           const idsPresentes=asistencia.filter(a=>a.asistio&&a.asistencia_real_id).map(a=>a.asistencia_real_id!);
           const idsAusentes=asistencia.filter(a=>!a.asistio&&a.asistencia_real_id).map(a=>a.asistencia_real_id!);
-          const results=await Promise.all([
-            idsPresentes.length?supabase.from('asistencia_real').update({reporte_id:rid,horas_trabajadas:horasReal}).in('id',idsPresentes):Promise.resolve({error:null}),
-            idsAusentes.length?supabase.from('asistencia_real').update({reporte_id:rid,horas_trabajadas:0}).in('id',idsAusentes):Promise.resolve({error:null}),
-          ]);
-          return{error:results.find(r=>r.error)?.error||null};
+          // Se liga desde la base (vincular_asistencia): así también queda ligada la asistencia que
+          // tomó otra persona de la especialidad, y se sabe si alguna fila no se pudo ligar.
+          const{data:n,error}=await supabase.rpc('vincular_asistencia',{p_reporte:rid,p_presentes:idsPresentes,p_ausentes:idsAusentes,p_horas:horasReal});
+          if(error) return{error};
+          const esperadas=idsPresentes.length+idsAusentes.length;
+          if(typeof n==='number'&&n<esperadas) avisoAsis=`Reporte guardado. Ojo: se ligaron ${n} de ${esperadas} registros de asistencia (los demás ya estaban en otro reporte).`;
+          return{error:null};
         })(),
         maqDia.filter(m=>m.uso==='si').length?supabase.from('novedades_maquinaria').insert(
           maqDia.filter(m=>m.uso==='si').map(m=>({
@@ -3211,7 +3214,8 @@ function ReporteModule({user,catalogs,maquinaria,configActs,showToast,setView,es
           mensaje:`${user.nombre} envió su reporte del ${fecha}`,data:{reporte_id:rid},
         })));
       } catch{}
-      showToast('ok','Reporte enviado ✓');setStep(1);
+      if(avisoAsis) showToast('info',avisoAsis); else showToast('ok','Reporte enviado ✓');
+      setStep(1);
       try{ localStorage.removeItem(claveBorrador); }catch{}
       borradorRef.current=null; setBorradorInfo({restaurado:false,guardadoEn:null});
     } catch(e:unknown){

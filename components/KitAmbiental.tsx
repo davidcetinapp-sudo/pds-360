@@ -424,7 +424,7 @@ function ListaMes({user,mes,kits,insps,hallazgos,cargando,onInspeccionar,onEscan
 }
 
 // ── 2. Formulario: datos generales, elementos en 3D, firma ─────────────
-interface Borrador{ paso:1|2|3; fecha:string; nombre:string; proyecto:string; lugar:string; elementos:ElemInsp[]; idx:number; observaciones:string }
+interface Borrador{ paso:1|2|3; fecha:string; nombre:string; proyecto:string; lugar:string; elementos:ElemInsp[]; idx:number; observaciones:string; responsable?:string }
 
 function PasosForm({paso}:{paso:number}){
   return(
@@ -461,15 +461,17 @@ function FormInspeccion({kit,user,onCancelar,onEnviar,showToast,edicion}:{kit:Ki
   const r=resumen(b.elementos);
   const faltan=b.elementos.filter(x=>!x.estado||(x.estado!=='No aplica'&&!x.conclusion));
   const revisados=b.elementos.filter(x=>x.estado).length;
+  const nHallazgos=r.Adquirir+r.Cambiar;
 
   async function enviar(){
     if(faltan.length){ showToast('err',`Falta completar: ${faltan.map(x=>x.nombre).join(', ')}`); set({paso:2,idx:b.elementos.indexOf(faltan[0])}); return; }
     if(!firma){ showToast('err','Falta la firma de quien realiza la inspección'); return; }
+    if(nHallazgos>0&&!(b.responsable||'').trim()){ showToast('err','Indica quién es el responsable de cerrar los hallazgos'); document.getElementById('k-resp')?.focus(); return; }
     setEnviando(true);
     try{
       await onEnviar({id:edicion?.id||uuid(),kit_id:kit.id,fecha:b.fecha,nombre_registra:b.nombre.trim(),proyecto:b.proyecto.trim(),lugar:b.lugar.trim(),
         elementos:b.elementos.map(x=>({...x,conclusion:x.estado==='No aplica'?'':x.conclusion,observacion:x.observacion.trim()})),
-        observaciones:b.observaciones.trim()||null,firma_inspector:firma,usuario_id:edicion?edicion.usuario_id:user.id,created_at:edicion?.created_at});
+        observaciones:b.observaciones.trim()||null,firma_inspector:firma,responsable_hallazgos:nHallazgos>0?(b.responsable||'').trim():null,usuario_id:edicion?edicion.usuario_id:user.id,created_at:edicion?.created_at});
     }catch(err){ showToast('err',(err as Error).message); }
     finally{ setEnviando(false); }
   }
@@ -525,6 +527,9 @@ function FormInspeccion({kit,user,onCancelar,onEnviar,showToast,edicion}:{kit:Ki
       {b.paso===3&&<div className="card p-4 space-y-4 max-w-xl">
         <div className="rounded-xl border border-linea p-3"><b>Resumen</b><p className="text-sm text-suave">{r.Conservar} conservar · {r.Adquirir} adquirir · {r.Cambiar} cambiar · {r['No aplica']} no aplica</p>
           {!edicion&&(r.Adquirir+r.Cambiar)>0&&<p className="text-[13px] text-alerta mt-1">Se abrirá{r.Adquirir+r.Cambiar>1?'n':''} {r.Adquirir+r.Cambiar} hallazgo{r.Adquirir+r.Cambiar>1?'s':''} en la matriz.</p>}</div>
+        {nHallazgos>0&&<div><label className="label" htmlFor="k-resp">Responsable de cerrar {nHallazgos>1?`los ${nHallazgos} hallazgos`:'el hallazgo'} <span className="text-alerta">*</span></label>
+          <input id="k-resp" className="input" placeholder="Nombre de quien compra o cambia los elementos" value={b.responsable||''} onChange={ev=>set({responsable:ev.target.value})}/>
+          <p className="text-xs text-tenue mt-1">Plazo: 7 días desde la inspección. Se puede cambiar después en la matriz de hallazgos.</p></div>}
         <div><div className="label">Firma de quien realiza la inspección</div>
           {refirmar?<PadFirma onCambio={setFirma}/>
             :<div className="rounded-xl border border-linea p-2 flex items-center justify-between gap-3">

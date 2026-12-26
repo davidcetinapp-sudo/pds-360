@@ -465,8 +465,8 @@ function FormMovimiento({user,areas,recientes,tipoInicial,materiales,onAgregarMa
     const placa=normPlaca(c.placa);
     if(!placa&&!(edicion&&!edicion.placa)){ showToast('err','Escribe la placa del vehículo'); return null; }
     const vol=c.volumen.trim()===''?null:Number(c.volumen.replace(',','.'));
-    if(vol===null&&!edicion){ showToast('err','Escribe el volumen en m³'); return null; }
-    if(vol!==null&&(Number.isNaN(vol)||vol<0)){ showToast('err','El volumen debe ser un número, por ejemplo 14 o 7,5'); return null; }
+    if(vol===null){ showToast('err','Escribe el volumen en m³'); return null; }
+    if(Number.isNaN(vol)||vol<=0){ showToast('err','El volumen debe ser un número mayor que 0, por ejemplo 14 o 7,5'); return null; }
     if(!c.hora&&!edicion){ showToast('err','Falta la hora'); return null; }
     const t=(s:string)=>s.trim()||null;
     return {id:edicion?.id||uuid(),fecha:c.fecha,movimiento:c.movimiento,hora:c.hora||null,placa:placa||null,conductor:t(c.conductor),origen:t(c.origen),destino:t(c.destino),

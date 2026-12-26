@@ -38,7 +38,7 @@ export interface Kit {
 }
 export interface Inspeccion {
   id:string; kit_id:string; fecha:string; nombre_registra:string; proyecto:string; lugar:string;
-  elementos:ElemInsp[]; observaciones:string|null; firma_inspector:string|null;
+  elementos:ElemInsp[]; observaciones:string|null; firma_inspector:string|null; responsable_hallazgos?:string|null;
   firma_jefe?:string|null; firma_jefe_nombre?:string|null; firma_hse?:string|null; firma_hse_nombre?:string|null;
   usuario_id?:string|null; created_at?:string;
 }
