@@ -3,7 +3,9 @@
 //
 // SEGURIDAD: esta ruta usa la llave maestra de Supabase, así que SOLO puede ejecutarla un
 // administrador con sesión válida. Cada petición debe traer el token de sesión del usuario en
-// `Authorization: Bearer <token>`; se valida contra Supabase Auth y se exige rol admin activo.
+// `Authorization: Bearer <token>`; se valida contra Supabase Auth.
+// Crear, editar y eliminar usuarios: solo el administrador principal (profiles.superadmin).
+// Ver la lista: cualquier administrador activo.
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 
@@ -18,7 +20,7 @@ function adminClient() {
 const ROLES = ['admin', 'lider', 'tecnico', 'gerencia', 'cliente', 'visualizador'];
 
 /** Devuelve el id del admin que llama, o una respuesta de error si no está autorizado. */
-async function exigirAdmin(req: NextRequest): Promise<{ id: string } | NextResponse> {
+async function exigirAdmin(req: NextRequest): Promise<{ id: string; superadmin: boolean } | NextResponse> {
   const auth = req.headers.get('authorization') || '';
   const token = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
   if (!token) return NextResponse.json({ ok: false, error: 'Sesión requerida' }, { status: 401 });
@@ -27,11 +29,11 @@ async function exigirAdmin(req: NextRequest): Promise<{ id: string } | NextRespo
   const { data, error } = await admin.auth.getUser(token);
   if (error || !data.user) return NextResponse.json({ ok: false, error: 'Sesión inválida o vencida' }, { status: 401 });
 
-  const { data: perfil } = await admin.from('profiles').select('rol,activo').eq('id', data.user.id).single();
+  const { data: perfil } = await admin.from('profiles').select('rol,activo,superadmin').eq('id', data.user.id).single();
   if (!perfil || perfil.rol !== 'admin' || perfil.activo === false) {
     return NextResponse.json({ ok: false, error: 'Solo un administrador puede hacer esto' }, { status: 403 });
   }
-  return { id: data.user.id };
+  return { id: data.user.id, superadmin: perfil.superadmin === true };
 }
 
 export async function POST(req: NextRequest) {
@@ -42,6 +44,9 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const { action } = body;
     const admin = adminClient();
+    if (action !== 'listUsers' && !quien.superadmin) {
+      return NextResponse.json({ ok: false, error: 'Solo el administrador principal puede crear, editar o eliminar usuarios' }, { status: 403 });
+    }
 
     if (action === 'createUser') {
       const email = body.email || body.correo;
@@ -83,6 +88,9 @@ export async function POST(req: NextRequest) {
       if (password) {
         const { error } = await admin.auth.admin.updateUserById(user_id, { password });
         if (error) return NextResponse.json({ ok: false, error: error.message }, { status: 400 });
+      }
+      if (user_id === quien.id && (activo === false || (rol && rol !== 'admin'))) {
+        return NextResponse.json({ ok: false, error: 'No puedes quitarte el acceso a ti mismo' }, { status: 400 });
       }
       const { error } = await admin.from('profiles').update({
         nombre, rol, especialidad_id: especialidad_id || null, activo,

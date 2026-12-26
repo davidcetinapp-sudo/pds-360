@@ -5,12 +5,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { supabase, type Profile, type UserRole } from '@/lib/supabase';
 import { isAuthRetryableFetchError } from '@supabase/supabase-js';
 import { Icono } from '@/components/Icono';
+import { TorreControl } from '@/components/TorreControl';
 import { KitAmbientalModule, GrillaModulos, KitDefs, codigoDeQR } from '@/components/KitAmbiental';
 import { limpiarCopias, enviarCola as enviarColaKit, pendientesDe as pendientesKit } from '@/lib/kit/cola';
 import { ZodmeModule } from '@/components/Zodme';
 import { limpiarCopiasZodme, enviarCola as enviarColaZodme, pendientesDe as pendientesZodme } from '@/lib/zodme/cola';
 import { ResponsiveContainer, RadialBarChart, RadialBar, PolarAngleAxis, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, BarChart, Bar, PieChart, Pie, Cell, Legend, ComposedChart, ReferenceLine } from 'recharts';
-import * as XLSX from 'xlsx';
+import { LibroExcel, leerFilasExcel } from '@/lib/excel';
 import ExcelJS from 'exceljs';
 
 // ── TIPOS ─────────────────────────────────────────────────────────
@@ -884,7 +885,7 @@ export default function App() {
         {view==='catalogos'  &&u.rol==='admin'&&<CatalogosModule catalogs={catalogs} onRefresh={loadCatalogs} showToast={showToast}/>}
         {view==='maquinaria' &&u.rol==='admin'&&<MaquinariaModule maquinaria={maquinaria} onRefresh={loadCatalogs} showToast={showToast}/>}
         {view==='config_act' &&u.rol==='admin'&&<ConfigActModule user={u} configActs={configActs} catalogs={catalogs} onRefresh={loadCatalogs} showToast={showToast}/>}
-        {view==='usuarios'   &&u.rol==='admin'&&<UsuariosModule showToast={showToast}/>}
+        {view==='usuarios'   &&u.rol==='admin'&&<UsuariosModule showToast={showToast} yo={u}/>}
       </main>
       <Toast toast={toast}/>
       <MenuInferior user={u} currentView={view} setView={cambiarVista}/>
@@ -1247,18 +1248,20 @@ function RutaActual({view,espActiva,catalogs,setView}:{view:AppView;espActiva:st
 const TODAS='__todas';
 function verDireccion(user:Profile){ return ['admin','lider','gerencia'].includes(user.rol); }
 
-function MenuFunciones({titulo,subtitulo,icono,oscuro,items,setView}:{
+function MenuFunciones({titulo,subtitulo,icono,oscuro,items,setView,children}:{
   titulo:string; subtitulo:string; icono:string; oscuro?:boolean;
-  items:{key:AppView;label:string;icono:string;ayuda:string}[]; setView:(v:AppView)=>void;
+  items:{key:AppView;label:string;icono:string;ayuda:string}[]; setView:(v:AppView)=>void; children?:ReactNode;
 }){
   return(
-    <div className="space-y-5 max-w-3xl mx-auto">
+    <div className={`space-y-5 mx-auto ${children?'max-w-6xl':'max-w-3xl'}`}>
       <button onClick={()=>setView('home')} className="inline-flex items-center gap-1 text-[13px] font-medium text-suave hover:text-marca"><Icono nombre="atras" className="w-4 h-4"/>Inicio</button>
       <section className="flex items-center gap-3">
         <span className={`grid place-items-center w-[52px] h-[52px] rounded-2xl shrink-0 ${oscuro?'bg-bosque text-sol':'bg-marca-claro text-marca'}`}><Icono nombre={icono}/></span>
         <div><h1 className="text-2xl font-bold tracking-tight leading-tight">{titulo}</h1><p className="text-[13px] text-suave">{subtitulo}</p></div>
       </section>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+      {children}
+      {children&&<h2 className="text-lg font-bold pt-2">Herramientas de dirección</h2>}
+      <div className={`grid grid-cols-1 sm:grid-cols-2 gap-2.5 ${children?'lg:grid-cols-3':''}`}>
         {items.map(t=>(
           <button key={t.key} onClick={()=>setView(t.key)} className="card p-4 flex items-center gap-3 text-left hover:shadow-md hover:border-[#c9d3e3] transition">
             <span className={`grid place-items-center w-11 h-11 rounded-xl shrink-0 ${oscuro?'bg-bosque text-sol':'bg-marca-claro text-marca'}`}><Icono nombre={t.icono}/></span>
@@ -1281,7 +1284,7 @@ function DireccionHub({user,setView}:{user:Profile;setView:(v:AppView)=>void}){
     {key:'kit',label:'Inspección Kit Ambiental',icono:'check',ayuda:'Resumen o detalle de los kits, inspecciones y hallazgos'},
     {key:'zodme',label:'Control ZODME',icono:'maquina',ayuda:'Viajes y volúmenes por rango de fechas, Excel y PDF del F-AM-502-12'},
   ] as {key:AppView;label:string;icono:string;ayuda:string}[]).filter(t=>t.key==='kit'||t.key==='zodme'||ok.has(t.key));
-  return <MenuFunciones titulo="Dirección" subtitulo="Todo el proyecto, todas las especialidades" icono="avance" oscuro items={items} setView={setView}/>;
+  return <MenuFunciones titulo="Dirección" subtitulo="Todo el proyecto, todas las especialidades" icono="avance" oscuro items={items} setView={setView}><TorreControl/></MenuFunciones>;
 }
 
 function ConfiguracionHub({user,setView}:{user:Profile;setView:(v:AppView)=>void}){
@@ -4914,7 +4917,7 @@ function InformesModule({user,catalogs,configActs,maquinaria,showToast,espInicia
     }catch(e:unknown){console.error('Error PDF:',e);showToast('err','Error generando PDF: '+((e as Error)?.message||'Error desconocido'));}
   }
 
-  function exportExcel(){
+  async function exportExcel(){
     if(!data) return;
     const isC=user.rol==='cliente';
     const avances=data.avances as Record<string,unknown>[];
@@ -4954,12 +4957,12 @@ function InformesModule({user,catalogs,configActs,maquinaria,showToast,espInicia
       const filas=avances.filter(av=>av.actividad_id===c.actividad_id).map(av=>({fecha:av.fecha as string,cantidad:parseFloat(String(av.cantidad||0))}));
       bucketizeSeries(filas).forEach(s=>detalleRows.push({Actividad:c.actividad_nombre,Periodo:s.periodo,Cantidad:s.cantidad,Acumulado:s.acumulado}));
     });
-    const wb=XLSX.utils.book_new();
-    if(resumenRows.length) XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(resumenRows),'Resumen');
-    if(detalleRows.length) XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(detalleRows),'Detalle por período');
-    if(modo==='detallado') XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(rows),'Avance');
-    if(cualRows.length) XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(cualRows),'Cualitativas');
-    if(adicRows.length) XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(adicRows),'Adicionales');
+    const wb=new LibroExcel();
+    if(resumenRows.length) wb.hoja(resumenRows,'Resumen');
+    if(detalleRows.length) wb.hoja(detalleRows,'Detalle por período');
+    if(modo==='detallado') wb.hoja(rows,'Avance');
+    if(cualRows.length) wb.hoja(cualRows,'Cualitativas');
+    if(adicRows.length) wb.hoja(adicRows,'Adicionales');
     // Personal con nombres
     const aRows=asistencia.map(a=>{
       const pi=catalogs?.personal.find(p=>p.documento===(a.documento_personal as string));
@@ -4977,24 +4980,24 @@ function InformesModule({user,catalogs,configActs,maquinaria,showToast,espInicia
         Hora_ausencia_fin:(a.hora_ausencia_fin as string)||'—',
       };
     });
-    if(aRows.length) XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(aRows),'Personal');
+    if(aRows.length) wb.hoja(aRows,'Personal');
     // Suspensiones
     const suspRows=((data.suspensiones||[]) as Record<string,unknown>[]).map(s=>({
       Fecha:s.fecha,Tipo:s.tipo_susp||'clima',General:(s.es_general as boolean)?'Sí':'No',
       Descripcion:s.descripcion,Hora_inicio:s.hora_inicio||'—',Hora_fin:s.hora_fin||'—',
       Horas_perdidas:s.horas_perdidas||0,
     }));
-    if(suspRows.length) XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(suspRows),'Suspensiones');
+    if(suspRows.length) wb.hoja(suspRows,'Suspensiones');
     // Maquinaria
     const maqRows=((data.maquinaria||[]) as Record<string,unknown>[]).map(m=>({
       Fecha:m.fecha,Maquinaria:nombreMaquina(m.maquinaria_id as string),
       Hora_inicio:m.hora_inicio||'—',Hora_fin:m.hora_fin||'—',
       Descripcion:m.descripcion||'—',Novedad:(m.novedad as string)||'—',
     }));
-    if(maqRows.length) XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(maqRows),'Maquinaria');
-    if(!wb.SheetNames.length) XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(rows),'Avance');
+    if(maqRows.length) wb.hoja(maqRows,'Maquinaria');
+    if(wb.vacio) wb.hoja(rows,'Avance');
     const espsSel=espIds.length>0?'_seleccion':'_todas';
-    XLSX.writeFile(wb,`PDS360_${fechaIni}_${fechaFin}${espsSel}.xlsx`);
+    await wb.descargar(`PDS360_${fechaIni}_${fechaFin}${espsSel}.xlsx`);
     showToast('ok','Excel descargado');
   }
 
@@ -5506,8 +5509,7 @@ function CatMgr({title,table,nameField,fields,rows,onChanged,showToast}:{
     setBusy(true);
     try{
       const buf=await file.arrayBuffer();
-      const wb=XLSX.read(buf);
-      const xlData=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:''}) as Record<string,unknown>[];
+      const xlData=await leerFilasExcel(buf,'');
       const norm=xlData.map(row=>{
         const o:Record<string,unknown>={activo:true};
         for(const k in row){ o[String(k).trim().toLowerCase().replace(/\s+/g,'_')]=row[k]; }
@@ -5533,10 +5535,7 @@ function CatMgr({title,table,nameField,fields,rows,onChanged,showToast}:{
       o.activo=r.activo!==false;
       return o;
     });
-    const ws=XLSX.utils.json_to_sheet(data);
-    const wb=XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb,ws,table.slice(0,31));
-    XLSX.writeFile(wb,`${table}.xlsx`);
+    void new LibroExcel().hoja(data,table).descargar(`${table}.xlsx`);
   }
 
   return(
@@ -5549,7 +5548,7 @@ function CatMgr({title,table,nameField,fields,rows,onChanged,showToast}:{
         <div className="flex gap-2">
           <button className="btn-secondary text-xs" disabled={!rows.length} onClick={downloadExcel}>📤 Descargar catálogo</button>
           <label className="btn-secondary cursor-pointer text-xs">📥 Cargar Excel
-            <input type="file" accept=".xlsx,.xls,.csv" hidden onChange={e=>{const f=e.target.files?.[0];if(f)loadExcel(f);e.currentTarget.value='';}}/>
+            <input type="file" accept=".xlsx" hidden onChange={e=>{const f=e.target.files?.[0];if(f)loadExcel(f);e.currentTarget.value='';}}/>
           </label>
         </div>
       </div>
@@ -5784,9 +5783,7 @@ function ConfigActModule({user,configActs,catalogs,onRefresh,showToast}:{
     const reader=new FileReader();
     reader.onload=async(ev)=>{
       try{
-        const wb=XLSX.read(ev.target?.result,{type:'binary'});
-        const ws=wb.Sheets[wb.SheetNames[0]];
-        const rows=XLSX.utils.sheet_to_json(ws) as Record<string,unknown>[];
+        const rows=await leerFilasExcel(ev.target?.result as ArrayBuffer);
         if(!rows.length){showToast('err','Excel vacío');return;}
         let dbId=existingDb?.id;
         if(!dbId){
@@ -5800,7 +5797,7 @@ function ConfigActModule({user,configActs,catalogs,onRefresh,showToast}:{
         showToast('ok',`${payload.length} ítems cargados`); onRefresh(); loadItemDb(cfgId);
       } catch(e:unknown){ showToast('err',(e as Error)?.message||'Error al leer Excel'); }
     };
-    reader.readAsBinaryString(file);
+    reader.readAsArrayBuffer(file);
   }
   const esps=useMemo(()=>catalogs?uniqueEsp(catalogs.especialidades_actividades.filter(e=>e.activo!==false)):[],[catalogs]);
   const acts=useMemo(()=>catalogs&&form.especialidad_id?actsForEsp(catalogs.especialidades_actividades.filter(e=>e.activo!==false),form.especialidad_id):[],[catalogs,form.especialidad_id]);
@@ -5987,13 +5984,9 @@ function ConfigActModule({user,configActs,catalogs,onRefresh,showToast}:{
               <div className="flex gap-2 mb-3">
                 <label className="btn-secondary text-sm cursor-pointer">
                   📥 Cargar Excel
-                  <input type="file" accept=".xlsx,.xls" className="hidden" onChange={async e=>{
+                  <input type="file" accept=".xlsx" className="hidden" onChange={async e=>{
                     const file=e.target.files?.[0];if(!file)return;
-                    const XLSX=await import('xlsx');
-                    const buf=await file.arrayBuffer();
-                    const wb=XLSX.read(buf);
-                    const ws=wb.Sheets[wb.SheetNames[0]];
-                    const rows=XLSX.utils.sheet_to_json(ws) as Record<string,unknown>[];
+                    const rows=await leerFilasExcel(await file.arrayBuffer());
                     if(rows.length>0){
                       const cols=Object.keys(rows[0]);
                       setDbColumnas(cols);
@@ -6088,7 +6081,7 @@ function ConfigActModule({user,configActs,catalogs,onRefresh,showToast}:{
                   <button className="btn-primary text-sm" disabled={dbBusy} onClick={()=>saveItemDb(cfg.id)}>{dbBusy?'Guardando…':'💾 Guardar base de datos'}</button>
                   <label className="btn-secondary text-sm cursor-pointer">
                     📥 Cargar ítems desde Excel
-                    <input type="file" accept=".xlsx,.xls" className="hidden" onChange={e=>{if(e.target.files?.[0]) uploadItemsExcel(cfg.id,e.target.files[0]);}}/>
+                    <input type="file" accept=".xlsx" className="hidden" onChange={e=>{if(e.target.files?.[0]) uploadItemsExcel(cfg.id,e.target.files[0]);}}/>
                   </label>
                 </div>
                 {existingDb&&<p className="text-xs text-slate-500">Base existente: <strong>{existingDb.nombre}</strong> · {dbItems.length} ítems precargados (muestra). Bloqueo: {existingDb.bloqueo_tipo}.</p>}
@@ -6154,7 +6147,8 @@ async function adminApi(body:Record<string,unknown>):Promise<{ok:boolean;error?:
   try{ return await r.json() as {ok:boolean;error?:string}; }catch{ return {ok:false,error:`Error del servidor (${r.status})`}; }
 }
 
-function UsuariosModule({showToast}:{showToast:(k:'ok'|'err'|'info',m:string)=>void}){
+function UsuariosModule({showToast,yo}:{showToast:(k:'ok'|'err'|'info',m:string)=>void;yo:Profile}){
+  const puede=yo.superadmin===true;
   const[users,setUsers]=useState<Profile[]>([]);
   const[form,setForm]=useState({nombre:'',correo:'',clave:'',rol:'tecnico' as UserRole,especialidad_id:''});
   const[busy,setBusy]=useState(false);
@@ -6182,7 +6176,8 @@ function UsuariosModule({showToast}:{showToast:(k:'ok'|'err'|'info',m:string)=>v
 
   async function toggleActivo(u:Profile){
     if(!window.confirm(`¿${!u.activo?'Activar':'Desactivar'} a ${u.nombre}?\n${u.activo?'El usuario no podrá ingresar a la app.':''}`)) return;
-    const{error}=await supabase.from('profiles').update({activo:!u.activo,updated_at:new Date().toISOString()}).eq('id',u.id);
+    const{data:cambiadas,error}=await supabase.from('profiles').update({activo:!u.activo,updated_at:new Date().toISOString()}).eq('id',u.id).select('id');
+    if(!error&&!cambiadas?.length){showToast('err','Solo el administrador principal puede hacer este cambio');return;}
     if(error){showToast('err','No se pudo cambiar: '+error.message);return;}
     showToast('ok',!u.activo?`${u.nombre} activado`:`${u.nombre} desactivado`);
     loadUsers();
@@ -6190,7 +6185,8 @@ function UsuariosModule({showToast}:{showToast:(k:'ok'|'err'|'info',m:string)=>v
 
   async function cambiarRol(u:Profile,rol:string){
     if(!window.confirm(`¿Cambiar el rol de ${u.nombre} a "${rol}"?`)) return;
-    const{error}=await supabase.from('profiles').update({rol,updated_at:new Date().toISOString()}).eq('id',u.id);
+    const{data:cambiadas,error}=await supabase.from('profiles').update({rol,updated_at:new Date().toISOString()}).eq('id',u.id).select('id');
+    if(!error&&!cambiadas?.length){showToast('err','Solo el administrador principal puede hacer este cambio');return;}
     if(error){showToast('err','No se pudo cambiar el rol: '+error.message);return;}
     showToast('ok','Rol actualizado'); loadUsers();
   }
@@ -6211,7 +6207,8 @@ function UsuariosModule({showToast}:{showToast:(k:'ok'|'err'|'info',m:string)=>v
   return(
     <div className="card p-4 space-y-4">
       <h3 className="font-bold text-[#003b7a]">Usuarios ({users.length})</h3>
-      <div className="bg-slate-50 rounded-lg p-3 space-y-2 border border-slate-200">
+      {!puede&&<div className="text-sm bg-amber-50 border border-amber-200 text-amber-800 rounded-lg p-3">Solo el administrador principal puede crear usuarios, cambiar roles o desactivar cuentas. Aquí puedes consultar la lista.</div>}
+      {puede&&<div className="bg-slate-50 rounded-lg p-3 space-y-2 border border-slate-200">
         <div className="font-semibold text-sm text-slate-700 mb-2">Crear nuevo usuario</div>
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
           <div><label className="label">Nombre completo</label><input className="input" value={form.nombre} onChange={e=>setForm({...form,nombre:e.target.value})}/></div>
@@ -6224,7 +6221,7 @@ function UsuariosModule({showToast}:{showToast:(k:'ok'|'err'|'info',m:string)=>v
           </div>
         </div>
         <button className="btn-primary text-xs mt-1" disabled={busy} onClick={createUser}>{busy?'Creando…':'+ Crear usuario'}</button>
-      </div>
+      </div>}
 
       <input className="input" placeholder="🔎 Buscar por nombre o correo…" value={search} onChange={e=>setSearch(e.target.value)}/>
 
@@ -6248,11 +6245,12 @@ function UsuariosModule({showToast}:{showToast:(k:'ok'|'err'|'info',m:string)=>v
                       u.rol==='cliente'?'bg-green-100 text-green-700':
                       'bg-slate-100 text-slate-600'
                     }`}>{u.rol}</span>
+                    {u.superadmin&&<span className="text-xs font-bold px-2 py-0.5 rounded-full bg-[#003b7a] text-white">Principal</span>}
                     {!u.activo&&<span className="text-xs text-rose-500 font-medium">● Inactivo</span>}
                   </div>
                 </div>
               </div>
-              <div className="flex items-center gap-2 flex-wrap">
+              {puede&&u.id!==yo.id&&<div className="flex items-center gap-2 flex-wrap">
                 <select className="select text-xs" value={u.rol} onChange={e=>cambiarRol(u,e.target.value)}>
                   {ROLES.map(r=><option key={r} value={r}>{r}</option>)}
                 </select>
@@ -6260,7 +6258,7 @@ function UsuariosModule({showToast}:{showToast:(k:'ok'|'err'|'info',m:string)=>v
                   {u.activo?'Desactivar':'Activar'}
                 </button>
                 <button className="text-xs px-3 py-1.5 rounded-lg font-medium bg-rose-100 text-rose-700 hover:bg-rose-200" onClick={()=>eliminar(u)} disabled={busy}>Eliminar</button>
-              </div>
+              </div>}
             </div>
           ))}
         </div>
