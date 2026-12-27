@@ -94,3 +94,8 @@ insert into public.lugares_almuerzo (lista, nombre, orden) values
   (2, 'Campamento Norte', 440),
   (2, 'Campamento Sur', 450)
 on conflict (lista, nombre) do nothing;
+
+-- Accesos (agregados después de la primera carga)
+insert into public.lugares_almuerzo (lista, nombre, orden) values
+  (2, 'Acceso 1', 371), (2, 'Acceso 2', 372), (2, 'Acceso 3', 373)
+on conflict (lista, nombre) do nothing;
