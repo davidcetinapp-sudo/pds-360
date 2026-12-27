@@ -1,0 +1,153 @@
+// Almuerzos del día: consolidado para logística.
+// Cada persona que asistió tiene Lugar 1 (circuito o zona), Lugar 2 (polígono o sitio) y quién
+// recibe el almuerzo. El consolidado agrupa por Lugar 1 + Lugar 2, suma los almuerzos y deja como
+// quien recibe al del PRIMER reporte de ese lugar (el más temprano).
+import ExcelJS from 'exceljs';
+
+export interface LugarAlmuerzo { id?:string; lista:1|2; nombre:string; orden:number; activo?:boolean }
+
+/** Fila de asistencia_real con los campos que usa el consolidado. */
+export interface FilaAsistAlmuerzo {
+  documento_personal:string; asistio:boolean; actividad_id?:string|null;
+  almuerzo_lugar1?:string|null; almuerzo_lugar2?:string|null; almuerzo_recibe?:string|null;
+  almuerzo_recibe_doc?:string|null; almuerzo_en?:string|null; created_at?:string|null;
+}
+
+export interface Comensal { documento:string; nombre:string; especialidad:string; recibe:boolean; cantidad?:number; adicional?:boolean }
+/** Almuerzo de personal que no está en la planeación (ej.: conductores de volquetas asignadas). */
+export interface AlmuerzoAdicional {
+  actividad_id:string; descripcion:string; cantidad:number;
+  almuerzo_lugar1:string; almuerzo_lugar2:string; almuerzo_recibe?:string|null; almuerzo_recibe_doc:string; almuerzo_en?:string|null;
+}
+export interface GrupoAlmuerzo {
+  lugar1:string; lugar2:string; recibe:string; recibeDoc:string; reportadoEn:string;
+  cantidad:number; personas:Comensal[];
+}
+export interface ConsolidadoAlmuerzos { fecha:string; grupos:GrupoAlmuerzo[]; total:number; sinLugar:Comensal[] }
+
+const momento=(f:FilaAsistAlmuerzo)=>f.almuerzo_en||f.created_at||'';
+
+export function consolidarAlmuerzos(
+  fecha:string, filas:FilaAsistAlmuerzo[], lugares:LugarAlmuerzo[],
+  nombreDe:(doc:string)=>string, especialidadDe:(f:FilaAsistAlmuerzo)=>string,
+  adicionales:AlmuerzoAdicional[]=[],
+):ConsolidadoAlmuerzos{
+  // Cada persona almuerza una sola vez aunque esté en varias actividades: se toma su primer reporte.
+  const porPersona=new Map<string,FilaAsistAlmuerzo>();
+  for(const f of filas){
+    if(!f.asistio) continue;
+    const prev=porPersona.get(f.documento_personal);
+    const completa=(x:FilaAsistAlmuerzo)=>!!(x.almuerzo_lugar1&&x.almuerzo_lugar2);
+    if(!prev||(completa(f)&&!completa(prev))||(completa(f)===completa(prev)&&momento(f)<momento(prev))) porPersona.set(f.documento_personal,f);
+  }
+  const orden=new Map<string,number>(); lugares.forEach(l=>orden.set(`${l.lista}|${l.nombre}`,l.orden));
+  const ord=(lista:1|2,n:string)=>orden.get(`${lista}|${n}`)??99999;
+  const grupos=new Map<string,GrupoAlmuerzo>();
+  const sinLugar:Comensal[]=[];
+  // Orden cronológico: así el primer reporte de cada lugar define quién recibe.
+  // Los adicionales entran como filas con cantidad (pueden ser varias personas sin nombre).
+  type Item={f:FilaAsistAlmuerzo; c:Comensal};
+  const items:Item[]=[...porPersona.values()].map(f=>({f,c:{documento:f.documento_personal,nombre:nombreDe(f.documento_personal),especialidad:especialidadDe(f),recibe:false}}));
+  adicionales.forEach((a,i)=>{
+    const f:FilaAsistAlmuerzo={documento_personal:`adicional-${i}`,asistio:true,actividad_id:a.actividad_id,almuerzo_lugar1:a.almuerzo_lugar1,almuerzo_lugar2:a.almuerzo_lugar2,
+      almuerzo_recibe:a.almuerzo_recibe,almuerzo_recibe_doc:a.almuerzo_recibe_doc,almuerzo_en:a.almuerzo_en};
+    items.push({f,c:{documento:f.documento_personal,nombre:a.descripcion||'Personal adicional',especialidad:especialidadDe(f),recibe:false,cantidad:Math.max(1,a.cantidad||1),adicional:true}});
+  });
+  items.sort((a,b)=>momento(a.f).localeCompare(momento(b.f)));
+  for(const {f,c} of items){
+    if(!f.almuerzo_lugar1||!f.almuerzo_lugar2){ sinLugar.push(c); continue; }
+    const k=`${f.almuerzo_lugar1}|${f.almuerzo_lugar2}`;
+    let g=grupos.get(k);
+    if(!g){
+      g={lugar1:f.almuerzo_lugar1,lugar2:f.almuerzo_lugar2,recibe:f.almuerzo_recibe||'',recibeDoc:f.almuerzo_recibe_doc||'',reportadoEn:momento(f),cantidad:0,personas:[]};
+      grupos.set(k,g);
+    } else if(!g.recibe&&f.almuerzo_recibe){ g.recibe=f.almuerzo_recibe; g.recibeDoc=f.almuerzo_recibe_doc||''; }
+    g.cantidad+=c.cantidad||1; g.personas.push(c);
+  }
+  const res=[...grupos.values()].sort((a,b)=>ord(1,a.lugar1)-ord(1,b.lugar1)||a.lugar1.localeCompare(b.lugar1,'es')||ord(2,a.lugar2)-ord(2,b.lugar2)||a.lugar2.localeCompare(b.lugar2,'es'));
+  for(const g of res){
+    g.personas.forEach(p=>{ p.recibe=!!g.recibeDoc&&p.documento===g.recibeDoc; });
+    g.personas.sort((a,b)=>Number(b.recibe)-Number(a.recibe)||Number(!!a.adicional)-Number(!!b.adicional)||a.nombre.localeCompare(b.nombre,'es'));
+  }
+  return{fecha,grupos:res,total:res.reduce((s,g)=>s+g.cantidad,0),sinLugar};
+}
+
+const esc=(t:string)=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c] as string));
+
+export function fechaLarga(iso:string){
+  const d=new Date(`${iso}T12:00:00`);
+  const s=d.toLocaleDateString('es-CO',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+  return s.charAt(0).toUpperCase()+s.slice(1);
+}
+
+/** HTML para imprimir / guardar como PDF: página 1 resumen; después el desglose por lugar. */
+export function htmlAlmuerzos(c:ConsolidadoAlmuerzos, proyecto:string):string{
+  const css=`
+    *{box-sizing:border-box;margin:0;padding:0}
+    body{font-family:Arial,Helvetica,sans-serif;color:#13233a;font-size:12px;padding:14px}
+    h1{font-size:20px;letter-spacing:.2px}
+    .sub{color:#55657a;margin:4px 0 10px}
+    .kpi{display:flex;gap:18px;font-weight:bold;color:#1d4f86;margin-bottom:12px;font-size:13px}
+    table{width:100%;border-collapse:collapse}
+    th,td{border:1px solid #b9c4d3;padding:6px 8px;text-align:left;vertical-align:top}
+    th{background:#1e4a7a;color:#fff;font-size:11.5px}
+    td.n{text-align:right;font-variant-numeric:tabular-nums;font-weight:bold}
+    tr.l1 td{background:#e9f0fa;font-weight:bold;color:#1d4f86}
+    tr.tot td{background:#1e4a7a;color:#fff;font-weight:bold;font-size:13px}
+    .pagina{break-before:page;page-break-before:always}
+    .grupo{break-inside:avoid;page-break-inside:avoid;margin-bottom:14px}
+    .gcab{display:flex;justify-content:space-between;gap:10px;background:#dbe8f8;border:1px solid #b9c4d3;border-bottom:0;padding:8px 10px;font-weight:bold;color:#1d4f86;font-size:13px}
+    .grec{padding:6px 10px;border:1px solid #b9c4d3;border-bottom:0;background:#fff8dc;color:#6b4e00}
+    .nombres{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid #b9c4d3;border-left:1px solid #b9c4d3}
+    .nombres div{border-right:1px solid #b9c4d3;border-bottom:1px solid #b9c4d3;padding:5px 8px;display:flex;gap:8px}
+    .nombres i{color:#7a8798;font-style:normal;min-width:22px;text-align:right;flex-shrink:0}
+    .nombres small{color:#7a8798;display:block;font-size:9.5px}
+    .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#d62828;margin-right:5px}
+    .nota{color:#55657a;font-size:10.5px;margin-top:8px}
+    .alerta{border:1px solid #f0b4b4;background:#fdecec;color:#8a1c1c;padding:8px 10px;margin:10px 0}
+    @page{size:A4 portrait;margin:10mm}
+  `;
+  // Resumen: Lugar 1 como encabezado de bloque y sus Lugar 2 debajo.
+  const porL1=new Map<string,GrupoAlmuerzo[]>();
+  c.grupos.forEach(g=>{ if(!porL1.has(g.lugar1)) porL1.set(g.lugar1,[]); porL1.get(g.lugar1)!.push(g); });
+  const filasRes=[...porL1.entries()].map(([l1,gs])=>{
+    const sub=gs.reduce((s,g)=>s+g.cantidad,0);
+    return `<tr class="l1"><td colspan="2">${esc(l1)}</td><td class="n">${sub}</td><td></td></tr>`+
+      gs.map(g=>`<tr><td></td><td>${esc(g.lugar2)}</td><td class="n">${g.cantidad}</td><td>${esc(g.recibe||'—')}</td></tr>`).join('');
+  }).join('');
+  const resumen=`
+    <h1>SOLICITUD DE ALMUERZOS · CONSOLIDADO</h1>
+    <p class="sub">${esc(fechaLarga(c.fecha))} · ${esc(proyecto)}</p>
+    <div class="kpi"><span>Total: ${c.total} almuerzos</span><span>${c.grupos.length} lugar${c.grupos.length===1?'':'es'} de entrega</span></div>
+    ${c.sinLugar.length?`<div class="alerta"><b>${c.sinLugar.length} persona${c.sinLugar.length>1?'s asistieron':' asistió'} sin lugar de almuerzo</b> (no están en el total): ${esc(c.sinLugar.map(p=>p.nombre).join(', '))}</div>`:''}
+    <table><thead><tr><th style="width:24%">Lista 1 · Lugar</th><th style="width:30%">Lista 2 · Lugar a detalle</th><th style="width:12%;text-align:right">Almuerzos</th><th>Quién recibe</th></tr></thead>
+    <tbody>${filasRes||'<tr><td colspan="4">Sin almuerzos reportados</td></tr>'}<tr class="tot"><td colspan="2">TOTAL ALMUERZOS</td><td class="n">${c.total}</td><td></td></tr></tbody></table>
+    <p class="nota">Si dos o más grupos comen en el mismo lugar, se suman y queda como quien recibe la persona del primer reporte.</p>`;
+  const detalle=c.grupos.map(g=>`
+    <div class="grupo">
+      <div class="gcab"><span>${esc(g.lugar1)} · ${esc(g.lugar2)}</span><span>${g.cantidad} almuerzo${g.cantidad>1?'s':''}</span></div>
+      <div class="grec"><span class="dot"></span>Recibe: <b>${esc(g.recibe||'Sin indicar')}</b></div>
+      <div class="nombres">${(()=>{ let n=0; return g.personas.map(p=>{ const k=p.cantidad||1; const desde=n+1; n+=k;
+        return `<div><i>${k>1?`${desde}-${n}`:desde}</i><span>${p.recibe?'<span class="dot"></span><b>':''}${esc(p.nombre)}${k>1?` × ${k}`:''}${p.recibe?'</b>':''}<small>${esc(p.especialidad)}${p.adicional?' · adicional':''}</small></span></div>`; }).join(''); })()}</div>
+    </div>`).join('');
+  return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Almuerzos ${esc(c.fecha)}</title><style>${css}</style></head><body>
+    ${resumen}
+    ${c.grupos.length?`<div class="pagina"><h1>DESGLOSE POR LUGAR</h1><p class="sub">${esc(fechaLarga(c.fecha))} · <span class="dot"></span>quien recibe los almuerzos</p>${detalle}</div>`:''}
+  </body></html>`;
+}
+
+export async function excelAlmuerzos(c:ConsolidadoAlmuerzos):Promise<Blob>{
+  const wb=new ExcelJS.Workbook();
+  const cab=(ws:ExcelJS.Worksheet)=>{ const r=ws.getRow(1); r.font={bold:true,color:{argb:'FFFFFFFF'}}; r.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF1E4A7A'}}; ws.views=[{state:'frozen',ySplit:1}]; };
+  const r=wb.addWorksheet('Resumen');
+  r.columns=[{header:'Lugar',width:26},{header:'Lugar a detalle',width:32},{header:'Almuerzos',width:12},{header:'Quién recibe',width:32}];
+  c.grupos.forEach(g=>r.addRow([g.lugar1,g.lugar2,g.cantidad,g.recibe]));
+  const t=r.addRow(['TOTAL','',c.total,'']); t.font={bold:true};
+  cab(r);
+  const d=wb.addWorksheet('Desglose');
+  d.columns=[{header:'Lugar',width:24},{header:'Lugar a detalle',width:30},{header:'N°',width:6},{header:'Nombre',width:34},{header:'Cantidad',width:10},{header:'Especialidad',width:22},{header:'Quién recibe',width:30}];
+  c.grupos.forEach(g=>g.personas.forEach((p,i)=>d.addRow([g.lugar1,g.lugar2,i+1,p.adicional?`${p.nombre} (adicional)`:p.nombre,p.cantidad||1,p.especialidad,g.recibe])));
+  cab(d);
+  const buf=await wb.xlsx.writeBuffer();
+  return new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+}
