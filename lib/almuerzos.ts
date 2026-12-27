@@ -13,7 +13,12 @@ export interface FilaAsistAlmuerzo {
   almuerzo_recibe_doc?:string|null; almuerzo_en?:string|null; created_at?:string|null;
 }
 
-export interface Comensal { documento:string; nombre:string; especialidad:string; recibe:boolean }
+export interface Comensal { documento:string; nombre:string; especialidad:string; recibe:boolean; cantidad?:number; adicional?:boolean }
+/** Almuerzo de personal que no está en la planeación (ej.: conductores de volquetas asignadas). */
+export interface AlmuerzoAdicional {
+  actividad_id:string; descripcion:string; cantidad:number;
+  almuerzo_lugar1:string; almuerzo_lugar2:string; almuerzo_recibe?:string|null; almuerzo_recibe_doc:string; almuerzo_en?:string|null;
+}
 export interface GrupoAlmuerzo {
   lugar1:string; lugar2:string; recibe:string; recibeDoc:string; reportadoEn:string;
   cantidad:number; personas:Comensal[];
@@ -25,6 +30,7 @@ const momento=(f:FilaAsistAlmuerzo)=>f.almuerzo_en||f.created_at||'';
 export function consolidarAlmuerzos(
   fecha:string, filas:FilaAsistAlmuerzo[], lugares:LugarAlmuerzo[],
   nombreDe:(doc:string)=>string, especialidadDe:(f:FilaAsistAlmuerzo)=>string,
+  adicionales:AlmuerzoAdicional[]=[],
 ):ConsolidadoAlmuerzos{
   // Cada persona almuerza una sola vez aunque esté en varias actividades: se toma su primer reporte.
   const porPersona=new Map<string,FilaAsistAlmuerzo>();
@@ -39,9 +45,16 @@ export function consolidarAlmuerzos(
   const grupos=new Map<string,GrupoAlmuerzo>();
   const sinLugar:Comensal[]=[];
   // Orden cronológico: así el primer reporte de cada lugar define quién recibe.
-  const lista=[...porPersona.values()].sort((a,b)=>momento(a).localeCompare(momento(b)));
-  for(const f of lista){
-    const c:Comensal={documento:f.documento_personal,nombre:nombreDe(f.documento_personal),especialidad:especialidadDe(f),recibe:false};
+  // Los adicionales entran como filas con cantidad (pueden ser varias personas sin nombre).
+  type Item={f:FilaAsistAlmuerzo; c:Comensal};
+  const items:Item[]=[...porPersona.values()].map(f=>({f,c:{documento:f.documento_personal,nombre:nombreDe(f.documento_personal),especialidad:especialidadDe(f),recibe:false}}));
+  adicionales.forEach((a,i)=>{
+    const f:FilaAsistAlmuerzo={documento_personal:`adicional-${i}`,asistio:true,actividad_id:a.actividad_id,almuerzo_lugar1:a.almuerzo_lugar1,almuerzo_lugar2:a.almuerzo_lugar2,
+      almuerzo_recibe:a.almuerzo_recibe,almuerzo_recibe_doc:a.almuerzo_recibe_doc,almuerzo_en:a.almuerzo_en};
+    items.push({f,c:{documento:f.documento_personal,nombre:a.descripcion||'Personal adicional',especialidad:especialidadDe(f),recibe:false,cantidad:Math.max(1,a.cantidad||1),adicional:true}});
+  });
+  items.sort((a,b)=>momento(a.f).localeCompare(momento(b.f)));
+  for(const {f,c} of items){
     if(!f.almuerzo_lugar1||!f.almuerzo_lugar2){ sinLugar.push(c); continue; }
     const k=`${f.almuerzo_lugar1}|${f.almuerzo_lugar2}`;
     let g=grupos.get(k);
@@ -49,12 +62,12 @@ export function consolidarAlmuerzos(
       g={lugar1:f.almuerzo_lugar1,lugar2:f.almuerzo_lugar2,recibe:f.almuerzo_recibe||'',recibeDoc:f.almuerzo_recibe_doc||'',reportadoEn:momento(f),cantidad:0,personas:[]};
       grupos.set(k,g);
     } else if(!g.recibe&&f.almuerzo_recibe){ g.recibe=f.almuerzo_recibe; g.recibeDoc=f.almuerzo_recibe_doc||''; }
-    g.cantidad++; g.personas.push(c);
+    g.cantidad+=c.cantidad||1; g.personas.push(c);
   }
   const res=[...grupos.values()].sort((a,b)=>ord(1,a.lugar1)-ord(1,b.lugar1)||a.lugar1.localeCompare(b.lugar1,'es')||ord(2,a.lugar2)-ord(2,b.lugar2)||a.lugar2.localeCompare(b.lugar2,'es'));
   for(const g of res){
     g.personas.forEach(p=>{ p.recibe=!!g.recibeDoc&&p.documento===g.recibeDoc; });
-    g.personas.sort((a,b)=>Number(b.recibe)-Number(a.recibe)||a.nombre.localeCompare(b.nombre,'es'));
+    g.personas.sort((a,b)=>Number(b.recibe)-Number(a.recibe)||Number(!!a.adicional)-Number(!!b.adicional)||a.nombre.localeCompare(b.nombre,'es'));
   }
   return{fecha,grupos:res,total:res.reduce((s,g)=>s+g.cantidad,0),sinLugar};
 }
@@ -87,7 +100,7 @@ export function htmlAlmuerzos(c:ConsolidadoAlmuerzos, proyecto:string):string{
     .grec{padding:6px 10px;border:1px solid #b9c4d3;border-bottom:0;background:#fff8dc;color:#6b4e00}
     .nombres{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid #b9c4d3;border-left:1px solid #b9c4d3}
     .nombres div{border-right:1px solid #b9c4d3;border-bottom:1px solid #b9c4d3;padding:5px 8px;display:flex;gap:8px}
-    .nombres i{color:#7a8798;font-style:normal;width:22px;text-align:right;flex-shrink:0}
+    .nombres i{color:#7a8798;font-style:normal;min-width:22px;text-align:right;flex-shrink:0}
     .nombres small{color:#7a8798;display:block;font-size:9.5px}
     .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#d62828;margin-right:5px}
     .nota{color:#55657a;font-size:10.5px;margin-top:8px}
@@ -107,14 +120,15 @@ export function htmlAlmuerzos(c:ConsolidadoAlmuerzos, proyecto:string):string{
     <p class="sub">${esc(fechaLarga(c.fecha))} · ${esc(proyecto)}</p>
     <div class="kpi"><span>Total: ${c.total} almuerzos</span><span>${c.grupos.length} lugar${c.grupos.length===1?'':'es'} de entrega</span></div>
     ${c.sinLugar.length?`<div class="alerta"><b>${c.sinLugar.length} persona${c.sinLugar.length>1?'s asistieron':' asistió'} sin lugar de almuerzo</b> (no están en el total): ${esc(c.sinLugar.map(p=>p.nombre).join(', '))}</div>`:''}
-    <table><thead><tr><th style="width:24%">Lugar 1</th><th style="width:30%">Lugar 2</th><th style="width:12%;text-align:right">Almuerzos</th><th>Quién recibe</th></tr></thead>
+    <table><thead><tr><th style="width:24%">Lista 1 · Lugar</th><th style="width:30%">Lista 2 · Lugar a detalle</th><th style="width:12%;text-align:right">Almuerzos</th><th>Quién recibe</th></tr></thead>
     <tbody>${filasRes||'<tr><td colspan="4">Sin almuerzos reportados</td></tr>'}<tr class="tot"><td colspan="2">TOTAL ALMUERZOS</td><td class="n">${c.total}</td><td></td></tr></tbody></table>
     <p class="nota">Si dos o más grupos comen en el mismo lugar, se suman y queda como quien recibe la persona del primer reporte.</p>`;
   const detalle=c.grupos.map(g=>`
     <div class="grupo">
       <div class="gcab"><span>${esc(g.lugar1)} · ${esc(g.lugar2)}</span><span>${g.cantidad} almuerzo${g.cantidad>1?'s':''}</span></div>
       <div class="grec"><span class="dot"></span>Recibe: <b>${esc(g.recibe||'Sin indicar')}</b></div>
-      <div class="nombres">${g.personas.map((p,i)=>`<div><i>${i+1}</i><span>${p.recibe?'<span class="dot"></span><b>':''}${esc(p.nombre)}${p.recibe?'</b>':''}<small>${esc(p.especialidad)}</small></span></div>`).join('')}</div>
+      <div class="nombres">${(()=>{ let n=0; return g.personas.map(p=>{ const k=p.cantidad||1; const desde=n+1; n+=k;
+        return `<div><i>${k>1?`${desde}-${n}`:desde}</i><span>${p.recibe?'<span class="dot"></span><b>':''}${esc(p.nombre)}${k>1?` × ${k}`:''}${p.recibe?'</b>':''}<small>${esc(p.especialidad)}${p.adicional?' · adicional':''}</small></span></div>`; }).join(''); })()}</div>
     </div>`).join('');
   return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Almuerzos ${esc(c.fecha)}</title><style>${css}</style></head><body>
     ${resumen}
@@ -126,13 +140,13 @@ export async function excelAlmuerzos(c:ConsolidadoAlmuerzos):Promise<Blob>{
   const wb=new ExcelJS.Workbook();
   const cab=(ws:ExcelJS.Worksheet)=>{ const r=ws.getRow(1); r.font={bold:true,color:{argb:'FFFFFFFF'}}; r.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF1E4A7A'}}; ws.views=[{state:'frozen',ySplit:1}]; };
   const r=wb.addWorksheet('Resumen');
-  r.columns=[{header:'Lugar 1',width:26},{header:'Lugar 2',width:32},{header:'Almuerzos',width:12},{header:'Quién recibe',width:32}];
+  r.columns=[{header:'Lugar',width:26},{header:'Lugar a detalle',width:32},{header:'Almuerzos',width:12},{header:'Quién recibe',width:32}];
   c.grupos.forEach(g=>r.addRow([g.lugar1,g.lugar2,g.cantidad,g.recibe]));
   const t=r.addRow(['TOTAL','',c.total,'']); t.font={bold:true};
   cab(r);
   const d=wb.addWorksheet('Desglose');
-  d.columns=[{header:'Lugar 1',width:24},{header:'Lugar 2',width:30},{header:'N°',width:6},{header:'Nombre',width:34},{header:'Especialidad',width:22},{header:'Quién recibe',width:30}];
-  c.grupos.forEach(g=>g.personas.forEach((p,i)=>d.addRow([g.lugar1,g.lugar2,i+1,p.nombre,p.especialidad,g.recibe])));
+  d.columns=[{header:'Lugar',width:24},{header:'Lugar a detalle',width:30},{header:'N°',width:6},{header:'Nombre',width:34},{header:'Cantidad',width:10},{header:'Especialidad',width:22},{header:'Quién recibe',width:30}];
+  c.grupos.forEach(g=>g.personas.forEach((p,i)=>d.addRow([g.lugar1,g.lugar2,i+1,p.adicional?`${p.nombre} (adicional)`:p.nombre,p.cantidad||1,p.especialidad,g.recibe])));
   cab(d);
   const buf=await wb.xlsx.writeBuffer();
   return new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});

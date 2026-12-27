@@ -14,7 +14,7 @@ import { limpiarCopiasZodme, enviarCola as enviarColaZodme, pendientesDe as pend
 import { ResponsiveContainer, RadialBarChart, RadialBar, PolarAngleAxis, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, BarChart, Bar, PieChart, Pie, Cell, Legend, ComposedChart, ReferenceLine } from 'recharts';
 import { LibroExcel, leerFilasExcel } from '@/lib/excel';
 import ExcelJS from 'exceljs';
-import { consolidarAlmuerzos, htmlAlmuerzos, excelAlmuerzos, type LugarAlmuerzo, type FilaAsistAlmuerzo } from '@/lib/almuerzos';
+import { consolidarAlmuerzos, htmlAlmuerzos, excelAlmuerzos, type LugarAlmuerzo, type FilaAsistAlmuerzo, type AlmuerzoAdicional } from '@/lib/almuerzos';
 import { PROYECTO_NOMBRE } from '@/lib/proyecto';
 
 // ── TIPOS ─────────────────────────────────────────────────────────
@@ -41,9 +41,11 @@ interface AsistPersonaForm {
   // Almuerzo: obligatorio si asistió (Lugar 1, Lugar 2 y quién recibe).
   almuerzo_lugar1:string; almuerzo_lugar2:string; almuerzo_recibe_doc:string; almuerzo_en?:string;
 }
+interface AdicionalForm { uid:string; descripcion:string; cantidad:string; almuerzo_lugar1:string; almuerzo_lugar2:string; almuerzo_recibe_doc:string; almuerzo_en?:string }
 interface AsistActividadGrupo {
   actividad_programada_id:string; especialidad_id:string; actividad_id:string; actividad_es:string;
   area_es:string; lider_nombre:string; lider_cargo:string; personas:AsistPersonaForm[];
+  adicionales:AdicionalForm[];
 }
 interface AreaRep  { uid:string; area_id:string; cantidad:string; map_points?:MapPoint[]; }
 interface ActRep   { uid:string; actividad_id:string; areas:AreaRep[]; descripcion_cualitativa:string; observacion_es:string; items_seleccionados:string[]; }
@@ -2456,6 +2458,7 @@ function almuerzoDe(r?:Record<string,unknown>|null){
   return{almuerzo_lugar1:(r?.almuerzo_lugar1 as string)||'',almuerzo_lugar2:(r?.almuerzo_lugar2 as string)||'',
     almuerzo_recibe_doc:(r?.almuerzo_recibe_doc as string)||'',almuerzo_en:(r?.almuerzo_en as string)||undefined};
 }
+const uuidLocal=()=>typeof crypto!=='undefined'&&'randomUUID' in crypto?crypto.randomUUID():`a${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
 const almuerzoCompleto=(p:{almuerzo_lugar1:string;almuerzo_lugar2:string;almuerzo_recibe_doc:string})=>!!(p.almuerzo_lugar1&&p.almuerzo_lugar2&&p.almuerzo_recibe_doc);
 interface Receptor{ doc:string; nombre:string }
 /** Todo el personal y los líderes activos, sin repetir documento: posibles receptores del almuerzo. */
@@ -2472,19 +2475,23 @@ function CamposAlmuerzo({v,onChange,lugares,receptores,cercanos,marcarFalta,comp
   const l1=lugares.filter(l=>l.lista===1), l2=lugares.filter(l=>l.lista===2);
   const cls=(val:string)=>`select text-sm ${marcarFalta&&!val?'!border-rose-500 !bg-rose-50':''}`;
   const docsCerca=new Set(cercanos.map(c=>c.doc));
+  const tit='block text-[11px] font-bold text-slate-600 mb-0.5';
   return(
     <div className={`grid gap-2 ${compacto?'sm:grid-cols-3':'sm:grid-cols-3'}`}>
-      <select className={cls(v.almuerzo_lugar1)} value={v.almuerzo_lugar1} onChange={e=>onChange({almuerzo_lugar1:e.target.value})} aria-label="Lugar 1 del almuerzo">
-        <option value="">Lugar 1 (circuito o zona)…</option>{l1.map(l=><option key={l.nombre}>{l.nombre}</option>)}
-      </select>
-      <select className={cls(v.almuerzo_lugar2)} value={v.almuerzo_lugar2} onChange={e=>onChange({almuerzo_lugar2:e.target.value})} aria-label="Lugar 2 del almuerzo">
-        <option value="">Lugar 2 (polígono o sitio)…</option>{l2.map(l=><option key={l.nombre}>{l.nombre}</option>)}
-      </select>
-      <select className={cls(v.almuerzo_recibe_doc)} value={v.almuerzo_recibe_doc} onChange={e=>onChange({almuerzo_recibe_doc:e.target.value})} aria-label="Quién recibe el almuerzo">
-        <option value="">Quién recibe el almuerzo…</option>
+      <label className="block"><span className={tit}>Lista 1 · Lugar</span>
+      <select className={`${cls(v.almuerzo_lugar1)} w-full`} value={v.almuerzo_lugar1} onChange={e=>onChange({almuerzo_lugar1:e.target.value})}>
+        <option value="">Circuito o zona…</option>{l1.map(l=><option key={l.nombre}>{l.nombre}</option>)}
+      </select></label>
+      <label className="block"><span className={tit}>Lista 2 · Lugar a detalle</span>
+      <select className={`${cls(v.almuerzo_lugar2)} w-full`} value={v.almuerzo_lugar2} onChange={e=>onChange({almuerzo_lugar2:e.target.value})}>
+        <option value="">Polígono o sitio…</option>{l2.map(l=><option key={l.nombre}>{l.nombre}</option>)}
+      </select></label>
+      <label className="block"><span className={tit}>Lista 3 · Quién recibe</span>
+      <select className={`${cls(v.almuerzo_recibe_doc)} w-full`} value={v.almuerzo_recibe_doc} onChange={e=>onChange({almuerzo_recibe_doc:e.target.value})}>
+        <option value="">Persona que recibe…</option>
         {cercanos.length>0&&<optgroup label="De este grupo">{cercanos.map(r=><option key={'c'+r.doc} value={r.doc}>{r.nombre}</option>)}</optgroup>}
         <optgroup label="Todo el personal">{receptores.filter(r=>!docsCerca.has(r.doc)).map(r=><option key={r.doc} value={r.doc}>{r.nombre}</option>)}</optgroup>
-      </select>
+      </select></label>
     </div>
   );
 }
@@ -2638,11 +2645,13 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial='',bloquea
       const actsArr=(acts||[]) as Record<string,unknown>[];
       if(!actsArr.length){ setGrupos([]); setLoading(false); return; }
       const actIds=actsArr.map(a=>a.id as string);
-      const[{data:pa},{data:asistExist},{data:todasActs}]=await Promise.all([
+      const[{data:pa},{data:asistExist},{data:todasActs},{data:adicExist}]=await Promise.all([
         supabase.from('personal_asignado').select('*').in('actividad_programada_id',actIds).lte('created_at',noCacheTs()),
         supabase.from('asistencia_real').select('*').eq('fecha',fecha).in('actividad_id',actIds).is('reporte_id',null).lte('created_at',noCacheTs()),
         supabase.from('actividades_programadas').select('*').eq('fecha',fecha).lte('created_at',noCacheTs()),
+        supabase.from('almuerzos_adicionales').select('*').eq('fecha',fecha).in('actividad_id',actIds).lte('created_at',noCacheTs()),
       ]);
+      const adicArr=(adicExist||[]) as Record<string,unknown>[];
       setActsDelDia((todasActs||[]) as Record<string,unknown>[]);
       const paArr=(pa||[]) as Record<string,unknown>[];
       const personalIds=[...new Set(paArr.map(p=>p.personal_id as string))];
@@ -2714,6 +2723,8 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial='',bloquea
           actividad_id:a.actividad_id as string, actividad_es:actRow?.actividad_es||'',
           area_es:areaRow?.area_es||'', lider_nombre:liderRow?.nombre||'', lider_cargo:liderRow?.cargo_es||'',
           personas,
+          adicionales:adicArr.filter(x=>x.actividad_id===a.id).map(x=>({uid:x.id as string,descripcion:(x.descripcion as string)||'',cantidad:String(x.cantidad??1),
+            almuerzo_lugar1:(x.almuerzo_lugar1 as string)||'',almuerzo_lugar2:(x.almuerzo_lugar2 as string)||'',almuerzo_recibe_doc:(x.almuerzo_recibe_doc as string)||'',almuerzo_en:(x.almuerzo_en as string)||undefined})),
         };
       });
       setGrupos(gruposArr);
@@ -2725,6 +2736,14 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial='',bloquea
 
   function updatePersona(actIdx:number, docPersonal:string, patch:Partial<AsistPersonaForm>){
     setGrupos(prev=>prev.map((g,i)=>i!==actIdx?g:{...g,personas:g.personas.map(p=>p.documento_personal===docPersonal?{...p,...patch}:p)}));
+  }
+  function setAdicionales(actIdx:number, fn:(l:AdicionalForm[])=>AdicionalForm[]){
+    setGrupos(prev=>prev.map((g,i)=>i!==actIdx?g:{...g,adicionales:fn(g.adicionales)}));
+  }
+  function agregarAdicional(actIdx:number){
+    // Se precarga con el almuerzo del grupo (lo más común es que coman en el mismo sitio).
+    const g=grupos[actIdx]; const base=grupoAlm[g.actividad_programada_id]||g.personas.find(p=>p.asistio&&almuerzoCompleto(p));
+    setAdicionales(actIdx,l=>[...l,{uid:uuidLocal(),descripcion:'',cantidad:'1',almuerzo_lugar1:base?.almuerzo_lugar1||'',almuerzo_lugar2:base?.almuerzo_lugar2||'',almuerzo_recibe_doc:base?.almuerzo_recibe_doc||''}]);
   }
   /** Aplica Lugar 1, Lugar 2 y quién recibe a todos los que asistieron en el grupo. */
   function aplicarAlmuerzoGrupo(actIdx:number){
@@ -2766,6 +2785,13 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial='',bloquea
       }
       // Quien asistió tiene que tener dónde almorzar y quién le recibe el almuerzo.
       if((catalogs?.lugares_almuerzo||[]).length){
+        const adicMal=grupos.flatMap(g=>g.adicionales).find(a=>!almuerzoCompleto(a)||!(parseInt(a.cantidad,10)>0));
+        if(adicMal){
+          setMarcarFalta(true);
+          showToast('err',`Al personal adicional ${adicMal.descripcion?`«${adicMal.descripcion}» `:''}le falta la cantidad o alguna de las tres listas.`);
+          document.getElementById(`adic-${adicMal.uid}`)?.scrollIntoView({behavior:'smooth',block:'center'});
+          setSaving(false); return;
+        }
         const faltan=todas.filter(p=>p.asistio&&!almuerzoCompleto(p));
         if(faltan.length){
           setMarcarFalta(true);
@@ -2811,6 +2837,13 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial='',bloquea
       }
       if(idsAnteriores.length){
         await supabase.from('asistencia_real').delete().in('id',idsAnteriores);
+      }
+      if((catalogs?.lugares_almuerzo||[]).length&&actIdsScope.length){
+        const filasAdic=grupos.flatMap(g=>g.adicionales.map(a=>({actividad_id:g.actividad_programada_id,descripcion:a.descripcion.trim(),cantidad:parseInt(a.cantidad,10)||1,
+          almuerzo_lugar1:a.almuerzo_lugar1,almuerzo_lugar2:a.almuerzo_lugar2,almuerzo_recibe_doc:a.almuerzo_recibe_doc,
+          almuerzo_recibe:receptores.find(r=>r.doc===a.almuerzo_recibe_doc)?.nombre||null,almuerzo_en:a.almuerzo_en||ahora})));
+        const{error:adErr}=await supabase.rpc('guardar_almuerzos_adicionales',{p_fecha:fecha,p_actividades:actIdsScope,p_filas:filasAdic});
+        if(adErr){ showToast('err',`Asistencia guardada, pero no el personal adicional del almuerzo: ${adErr.message}`); load(); return; }
       }
       showToast('ok','Asistencia guardada ✓');
       load();
@@ -2879,8 +2912,10 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial='',bloquea
     d.actsArr.forEach(a=>{ const e=catalogs.especialidades_actividades.find(x=>x.id===a.especialidad_id as string); espDeAct.set(a.id as string,e?.especialidad_es||''); });
     const porDoc=new Map<string,string>();
     d.asistArr.forEach(a=>{ const pid=a.personal_id as string; if(pid&&d.personalMap[pid]) porDoc.set(a.documento_personal as string,d.personalMap[pid].nombre); });
+    const{data:adic,error:adErr}=await supabase.from('almuerzos_adicionales').select('*').eq('fecha',fecha).lte('created_at',noCacheTs());
+    if(adErr) showToast('err',`No se pudo cargar el personal adicional: ${adErr.message}`);
     return consolidarAlmuerzos(fecha,d.asistArr as unknown as FilaAsistAlmuerzo[],catalogs.lugares_almuerzo||[],
-      doc=>porDoc.get(doc)||nombres.get(doc)||doc, f=>espDeAct.get(f.actividad_id||'')||'');
+      doc=>porDoc.get(doc)||nombres.get(doc)||doc, f=>espDeAct.get(f.actividad_id||'')||'', (adic||[]) as AlmuerzoAdicional[]);
   }
   async function imprimirAlmuerzos(){
     const win=window.open('','_blank');
@@ -2965,6 +3000,23 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial='',bloquea
                   cercanos={g.personas.filter(x=>x.asistio).map(x=>({doc:x.documento_personal,nombre:x.nombre}))} marcarFalta={false}/>
                 <button className="btn-secondary text-xs w-full sm:w-auto" onClick={()=>aplicarAlmuerzoGrupo(gi)}>Aplicar a los {total} que asistieron</button>
                 <p className="text-[11px] text-amber-800/80">Si alguien come en otro sitio, cámbialo en su fila.</p>
+                {g.adicionales.map(a=>{
+                  const falta=marcarFalta&&(!almuerzoCompleto(a)||!(parseInt(a.cantidad,10)>0));
+                  const upd=(pt:Partial<AdicionalForm>)=>setAdicionales(gi,l=>l.map(x=>x.uid===a.uid?{...x,...pt,...(('almuerzo_lugar1' in pt||'almuerzo_lugar2' in pt||'almuerzo_recibe_doc' in pt)?{almuerzo_en:undefined}:{})}:x));
+                  return <div key={a.uid} id={`adic-${a.uid}`} className={`rounded-lg border bg-white p-2 space-y-2 ${falta?'border-rose-500':'border-amber-200'}`}>
+                    <div className="flex items-end gap-2">
+                      <label className="flex-1 min-w-0"><span className="block text-[11px] font-bold text-slate-600 mb-0.5">Personal adicional</span>
+                        <input className="input text-sm" placeholder="Ej.: Conductores volquetas" value={a.descripcion} onChange={e=>upd({descripcion:e.target.value})}/></label>
+                      <label className="w-20"><span className="block text-[11px] font-bold text-slate-600 mb-0.5">Cantidad</span>
+                        <input className={`input text-sm tabular-nums ${falta&&!(parseInt(a.cantidad,10)>0)?'!border-rose-500':''}`} inputMode="numeric" value={a.cantidad} onChange={e=>upd({cantidad:e.target.value.replace(/\D/g,'').slice(0,3)})}/></label>
+                      <button type="button" className="text-xs font-semibold text-rose-600 px-2 py-2" onClick={()=>setAdicionales(gi,l=>l.filter(x=>x.uid!==a.uid))} aria-label="Quitar personal adicional">Quitar</button>
+                    </div>
+                    <CamposAlmuerzo v={a} onChange={upd} lugares={catalogs.lugares_almuerzo||[]} receptores={receptores}
+                      cercanos={g.personas.filter(x=>x.asistio).map(x=>({doc:x.documento_personal,nombre:x.nombre}))} marcarFalta={marcarFalta}/>
+                  </div>;
+                })}
+                <button type="button" className="btn-secondary text-xs w-full border-dashed" onClick={()=>agregarAdicional(gi)}>＋ Agregar más personal para almuerzo</button>
+                <p className="text-[11px] text-amber-800/80">Para personal que no está en la planeación (ej.: conductores de volquetas asignadas). Suma en el reporte de almuerzos, no en la asistencia.</p>
               </div>;
             })()}
             {g.personas.map(p=>(
