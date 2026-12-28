@@ -2754,6 +2754,9 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial='',bloquea
           };
         });
         if(liderRow){
+          // Si el líder también quedó en la lista del personal planeado, aparece una sola vez (como líder):
+          // si no, se guardaba dos veces.
+          for(let i=personas.length-1;i>=0;i--) if(personas[i].documento_personal.trim()===liderRow.documento.trim()) personas.splice(i,1);
           // Solo cuenta como "ya guardado para ESTA actividad" si su actividad_id coincide
           // exactamente con la de este grupo — si no, es la fila de OTRA actividad que también
           // lidera, y aquí debe verse como si no tuviera nada guardado todavía (asistió por
