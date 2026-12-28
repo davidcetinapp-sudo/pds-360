@@ -136,6 +136,7 @@ export function htmlAlmuerzos(c:ConsolidadoAlmuerzos, proyecto:string):string{
     .nombres small{color:#7a8798;display:block;font-size:9.5px}
     .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#d62828;margin-right:5px}
     .nota{color:#55657a;font-size:10.5px;margin-top:8px}
+    .seccion{display:inline-block;background:#1e4a7a;color:#fff;font-weight:bold;letter-spacing:1px;font-size:12px;padding:4px 12px;border-radius:3px;margin-bottom:8px}
     .alerta{border:1px solid #f0b4b4;background:#fdecec;color:#8a1c1c;padding:8px 10px;margin:10px 0}
     @page{size:A4 portrait;margin:10mm}
   `;
@@ -148,12 +149,13 @@ export function htmlAlmuerzos(c:ConsolidadoAlmuerzos, proyecto:string):string{
       gs.map(g=>`<tr><td></td><td>${esc(g.lugar2)}</td><td class="n">${g.cantidad}</td><td>${esc(g.recibe||'—')}</td></tr>`).join('');
   }).join('');
   const resumen=`
+    <div class="seccion">RESUMEN</div>
     <h1>SOLICITUD DE ALMUERZOS · CONSOLIDADO</h1>
     <p class="sub">${esc(fechaLarga(c.fecha))} · ${esc(proyecto)}</p>
     <div class="kpi"><span>Total: ${c.total} almuerzos</span><span>${c.grupos.length} lugar${c.grupos.length===1?'':'es'} de entrega</span>${c.sinLugar.length?`<span style="color:#b42318">${c.sinLugar.length} sin almuerzo asignado</span>`:''}<span style="color:#55657a">${c.noAsistieron.length} no asistieron</span></div>
     ${c.repetidos.length?`<div class="alerta"><b>⚠ ${c.repetidos.length===1?'Una persona aparece':`${c.repetidos.length} personas aparecen`} con dos documentos en el catálogo</b> (se cuenta una sola vez): ${esc(c.repetidos.map(r=>`${r.nombre} (${r.documentos.join(' y ')})`).join('; '))}. Hay que corregir el catálogo.</div>`:''}
-    ${c.sinActividad.length?`<div class="alerta"><b>⚠ ${c.sinActividad.length} persona${c.sinActividad.length>1?'s están':' está'} en una actividad que se borró de la planeación</b> (se cuentan en el total): ${esc(c.sinActividad.map(p=>p.nombre).join(', '))}. Ver la lista al final.</div>`:''}
-    ${c.sinLugar.length?`<div class="alerta"><b>⚠ ${c.sinLugar.length} persona${c.sinLugar.length>1?'s asistieron':' asistió'} sin almuerzo asignado.</b> No están en el total. Ver la lista al final.</div>`:''}
+    ${c.sinActividad.length?`<div class="alerta"><b>⚠ ${c.sinActividad.length} persona${c.sinActividad.length>1?'s están':' está'} en una actividad que se borró de la planeación</b> (se cuentan en el total): ${esc(c.sinActividad.map(p=>p.nombre).join(', '))}. Ver «Personal sin almuerzo asociado».</div>`:''}
+    ${c.sinLugar.length?`<div class="alerta"><b>⚠ ${c.sinLugar.length} persona${c.sinLugar.length>1?'s asistieron':' asistió'} sin almuerzo asignado.</b> No están en el total. Ver «Personal sin almuerzo asociado».</div>`:''}
     <table><thead><tr><th style="width:24%">Lista 1 · Lugar</th><th style="width:30%">Lista 2 · Lugar a detalle</th><th style="width:12%;text-align:right">Almuerzos</th><th>Quién recibe</th></tr></thead>
     <tbody>${filasRes||'<tr><td colspan="4">Sin almuerzos reportados</td></tr>'}<tr class="tot"><td colspan="2">TOTAL ALMUERZOS</td><td class="n">${c.total}</td><td></td></tr></tbody></table>
     <p class="nota">Si dos o más grupos comen en el mismo lugar, se suman y queda como quien recibe la persona del primer reporte.</p>`;
@@ -165,7 +167,7 @@ export function htmlAlmuerzos(c:ConsolidadoAlmuerzos, proyecto:string):string{
         return `<div><i>${k>1?`${desde}-${n}`:desde}</i><span>${p.recibe?'<span class="dot"></span><b>':''}${esc(p.nombre)}${k>1?` × ${k}`:''}${p.recibe?'</b>':''}<small>${esc(p.especialidad)}${p.adicional?' · adicional':''}</small></span></div>`; }).join(''); })()}</div>
     </div>`).join('');
   const tabla=(l:Comensal[])=>`<div class="nombres">${l.map((p,i)=>`<div><i>${i+1}</i><span>${esc(p.nombre)}<small>${esc(p.especialidad)}</small></span></div>`).join('')}</div>`;
-  const sin=`<div class="pagina"><h1>PERSONAL SIN ALMUERZO</h1><p class="sub">${esc(fechaLarga(c.fecha))} · quiénes no tienen almuerzo en este reporte</p>
+  const sin=`<div class="pagina"><div class="seccion" style="background:#8a1c1c">PERSONAL SIN ALMUERZO ASOCIADO</div><h1>PERSONAL SIN ALMUERZO ASOCIADO</h1><p class="sub">${esc(fechaLarga(c.fecha))} · quiénes no tienen almuerzo en este reporte</p>
     <div class="grupo"><div class="gcab" style="background:#fdecec;color:#8a1c1c"><span>⚠ Asistieron y NO tienen almuerzo asignado</span><span>${c.sinLugar.length}</span></div>
       ${c.sinLugar.length?tabla(c.sinLugar):'<div class="grec" style="background:#ecfdf3;color:#05603a;border-bottom:1px solid #b9c4d3">Todas las personas que asistieron tienen almuerzo asignado.</div>'}</div>
     <div class="grupo"><div class="gcab" style="background:#eef1f5;color:#344054"><span>No asistieron (no se pide almuerzo)</span><span>${c.noAsistieron.length}</span></div>
@@ -175,30 +177,40 @@ export function htmlAlmuerzos(c:ConsolidadoAlmuerzos, proyecto:string):string{
   </div>`;
   return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Almuerzos ${esc(c.fecha)}</title><style>${css}</style></head><body>
     ${resumen}
-    ${c.grupos.length?`<div class="pagina"><h1>DESGLOSE POR LUGAR</h1><p class="sub">${esc(fechaLarga(c.fecha))} · <span class="dot"></span>quien recibe los almuerzos</p>${detalle}</div>`:''}
+    ${c.grupos.length?`<div class="pagina"><div class="seccion">DETALLE DE ALMUERZOS</div><h1>DETALLE DE ALMUERZOS</h1><p class="sub">${esc(fechaLarga(c.fecha))} · <span class="dot"></span>quien recibe los almuerzos</p>${detalle}</div>`:''}
     ${sin}
   </body></html>`;
 }
 
 export async function excelAlmuerzos(c:ConsolidadoAlmuerzos):Promise<Blob>{
   const wb=new ExcelJS.Workbook();
-  const cab=(ws:ExcelJS.Worksheet)=>{ const r=ws.getRow(1); r.font={bold:true,color:{argb:'FFFFFFFF'}}; r.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF1E4A7A'}}; ws.views=[{state:'frozen',ySplit:1}]; };
-  const r=wb.addWorksheet('Resumen');
+  // Fila 1: leyenda de la hoja; fila 2: encabezados (se congelan las dos).
+  const cab=(ws:ExcelJS.Worksheet,leyenda:string,color='FF1E4A7A')=>{
+    const n=ws.columnCount;
+    ws.spliceRows(1,0,[leyenda]);
+    ws.mergeCells(1,1,1,n);
+    const t=ws.getRow(1); t.height=24;
+    const c1=t.getCell(1); c1.font={bold:true,size:14,color:{argb:'FFFFFFFF'}}; c1.alignment={vertical:'middle'};
+    c1.fill={type:'pattern',pattern:'solid',fgColor:{argb:color}};
+    const r=ws.getRow(2); r.font={bold:true,color:{argb:'FFFFFFFF'}}; r.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF1E4A7A'}};
+    ws.views=[{state:'frozen',ySplit:2}];
+  };
+  const r=wb.addWorksheet('RESUMEN');
   r.columns=[{header:'Lugar',width:26},{header:'Lugar a detalle',width:32},{header:'Almuerzos',width:12},{header:'Quién recibe',width:32}];
   c.grupos.forEach(g=>r.addRow([g.lugar1,g.lugar2,g.cantidad,g.recibe]));
   const t=r.addRow(['TOTAL','',c.total,'']); t.font={bold:true};
-  cab(r);
-  const d=wb.addWorksheet('Desglose');
+  cab(r,'RESUMEN');
+  const d=wb.addWorksheet('DETALLE DE ALMUERZOS');
   d.columns=[{header:'Lugar',width:24},{header:'Lugar a detalle',width:30},{header:'N°',width:6},{header:'Nombre',width:34},{header:'Cantidad',width:10},{header:'Especialidad',width:22},{header:'Quién recibe',width:30}];
   c.grupos.forEach(g=>g.personas.forEach((p,i)=>d.addRow([g.lugar1,g.lugar2,i+1,p.adicional?`${p.nombre} (adicional)`:p.nombre,p.cantidad||1,p.especialidad,g.recibe])));
-  cab(d);
-  const x=wb.addWorksheet('Sin almuerzo');
+  cab(d,'DETALLE DE ALMUERZOS');
+  const x=wb.addWorksheet('PERSONAL SIN ALMUERZO ASOCIADO');
   x.columns=[{header:'Situación',width:40},{header:'Nombre',width:34},{header:'Especialidad',width:22}];
   c.sinLugar.forEach(p=>x.addRow(['Asistió sin almuerzo asignado',p.nombre,p.especialidad]));
   c.noAsistieron.forEach(p=>x.addRow(['No asistió',p.nombre,p.especialidad]));
   c.sinActividad.forEach(p=>x.addRow(['Su actividad se borró de la planeación (revisar)',p.nombre,'']));
   c.repetidos.forEach(r=>x.addRow([`Dos documentos en el catálogo: ${r.documentos.join(' y ')}`,r.nombre,'']));
-  cab(x);
+  cab(x,'PERSONAL SIN ALMUERZO ASOCIADO','FF8A1C1C');
   const buf=await wb.xlsx.writeBuffer();
   return new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
 }
