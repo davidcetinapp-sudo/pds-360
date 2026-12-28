@@ -17,6 +17,7 @@ const TRAZOS = {
   mas: <><path d="M4 7h16M4 12h16M4 17h16" /></>,
   alerta: <><path d="M12 3 2 20h20z" /><path d="M12 10v4M12 17h.01" /></>,
   camara: <><path d="M4 7h3l2-3h6l2 3h3v13H4z" /><circle cx="12" cy="13" r="3.5" /></>,
+  humectacion: <><path d="M2.5 15.5V8.5h11v7" /><path d="M13.5 11h4l3 3v1.5h-7" /><circle cx="6.5" cy="17" r="1.8" /><circle cx="16.5" cy="17" r="1.8" /><path d="M8 2.5s-2 2.3-2 3.6a2 2 0 0 0 4 0C10 4.8 8 2.5 8 2.5z" /></>,
   ubicacion: <><path d="M12 21s7-6.5 7-12a7 7 0 0 0-14 0c0 5.5 7 12 7 12z" /><circle cx="12" cy="9" r="2.5" /></>,
   check: <path d="M5 12.5l4.5 4.5L19 7" />,
   nube: <><path d="M7 18a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 18 9.5 4.3 4.3 0 0 1 17.5 18z" /><path d="M9.5 13.5l2 2 3.5-4" /></>,

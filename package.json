@@ -10,10 +10,12 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.106.2",
+    "@types/leaflet": "^1.9.23",
     "autoprefixer": "^10.5.0",
     "exceljs": "^4.4.0",
     "html-to-image": "^1.11.13",
     "jsqr": "^1.4.0",
+    "leaflet": "^1.9.4",
     "next": "^16.5.3",
     "postcss": "^8.5.15",
     "qrcode": "^1.5.4",
