@@ -1,5 +1,7 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // Versión con la que se construyó la pantalla (ver app/api/version).
+  env: { NEXT_PUBLIC_VERSION_APP: process.env.VERCEL_GIT_COMMIT_SHA || 'local' },
   async headers() {
     return [
       { source: '/(.*)', headers: [

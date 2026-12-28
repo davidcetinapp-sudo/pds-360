@@ -23,7 +23,7 @@ export interface GrupoAlmuerzo {
   lugar1:string; lugar2:string; recibe:string; recibeDoc:string; reportadoEn:string;
   cantidad:number; personas:Comensal[];
 }
-export interface ConsolidadoAlmuerzos { fecha:string; grupos:GrupoAlmuerzo[]; total:number; sinLugar:Comensal[] }
+export interface ConsolidadoAlmuerzos { fecha:string; grupos:GrupoAlmuerzo[]; total:number; sinLugar:Comensal[]; noAsistieron:Comensal[] }
 
 const momento=(f:FilaAsistAlmuerzo)=>f.almuerzo_en||f.created_at||'';
 
@@ -34,11 +34,12 @@ export function consolidarAlmuerzos(
 ):ConsolidadoAlmuerzos{
   // Cada persona almuerza una sola vez aunque esté en varias actividades: se toma su primer reporte.
   const porPersona=new Map<string,FilaAsistAlmuerzo>();
+  const ausentes=new Map<string,FilaAsistAlmuerzo>();
   for(const f of filas){
-    if(!f.asistio) continue;
-    const prev=porPersona.get(f.documento_personal);
+    if(!f.asistio){ if(!ausentes.has(f.documento_personal.trim())) ausentes.set(f.documento_personal.trim(),f); continue; }
+    const prev=porPersona.get(f.documento_personal.trim());
     const completa=(x:FilaAsistAlmuerzo)=>!!(x.almuerzo_lugar1&&x.almuerzo_lugar2);
-    if(!prev||(completa(f)&&!completa(prev))||(completa(f)===completa(prev)&&momento(f)<momento(prev))) porPersona.set(f.documento_personal,f);
+    if(!prev||(completa(f)&&!completa(prev))||(completa(f)===completa(prev)&&momento(f)<momento(prev))) porPersona.set(f.documento_personal.trim(),f);
   }
   const orden=new Map<string,number>(); lugares.forEach(l=>orden.set(`${l.lista}|${l.nombre}`,l.orden));
   const ord=(lista:1|2,n:string)=>orden.get(`${lista}|${n}`)??99999;
@@ -66,10 +67,15 @@ export function consolidarAlmuerzos(
   }
   const res=[...grupos.values()].sort((a,b)=>ord(1,a.lugar1)-ord(1,b.lugar1)||a.lugar1.localeCompare(b.lugar1,'es')||ord(2,a.lugar2)-ord(2,b.lugar2)||a.lugar2.localeCompare(b.lugar2,'es'));
   for(const g of res){
-    g.personas.forEach(p=>{ p.recibe=!!g.recibeDoc&&p.documento===g.recibeDoc; });
+    g.personas.forEach(p=>{ p.recibe=!!g.recibeDoc&&p.documento.trim()===g.recibeDoc.trim(); });
     g.personas.sort((a,b)=>Number(b.recibe)-Number(a.recibe)||Number(!!a.adicional)-Number(!!b.adicional)||a.nombre.localeCompare(b.nombre,'es'));
   }
-  return{fecha,grupos:res,total:res.reduce((s,g)=>s+g.cantidad,0),sinLugar};
+  // No asistieron: solo quien no tiene ninguna fila de asistencia en el día.
+  const noAsistieron=[...ausentes.entries()].filter(([d])=>!porPersona.has(d))
+    .map(([d,f])=>({documento:d,nombre:nombreDe(f.documento_personal),especialidad:especialidadDe(f),recibe:false}))
+    .sort((a,b)=>a.especialidad.localeCompare(b.especialidad,'es')||a.nombre.localeCompare(b.nombre,'es'));
+  sinLugar.sort((a,b)=>a.especialidad.localeCompare(b.especialidad,'es')||a.nombre.localeCompare(b.nombre,'es'));
+  return{fecha,grupos:res,total:res.reduce((s,g)=>s+g.cantidad,0),sinLugar,noAsistieron};
 }
 
 const esc=(t:string)=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c] as string));
@@ -118,8 +124,8 @@ export function htmlAlmuerzos(c:ConsolidadoAlmuerzos, proyecto:string):string{
   const resumen=`
     <h1>SOLICITUD DE ALMUERZOS · CONSOLIDADO</h1>
     <p class="sub">${esc(fechaLarga(c.fecha))} · ${esc(proyecto)}</p>
-    <div class="kpi"><span>Total: ${c.total} almuerzos</span><span>${c.grupos.length} lugar${c.grupos.length===1?'':'es'} de entrega</span></div>
-    ${c.sinLugar.length?`<div class="alerta"><b>${c.sinLugar.length} persona${c.sinLugar.length>1?'s asistieron':' asistió'} sin lugar de almuerzo</b> (no están en el total): ${esc(c.sinLugar.map(p=>p.nombre).join(', '))}</div>`:''}
+    <div class="kpi"><span>Total: ${c.total} almuerzos</span><span>${c.grupos.length} lugar${c.grupos.length===1?'':'es'} de entrega</span>${c.sinLugar.length?`<span style="color:#b42318">${c.sinLugar.length} sin almuerzo asignado</span>`:''}<span style="color:#55657a">${c.noAsistieron.length} no asistieron</span></div>
+    ${c.sinLugar.length?`<div class="alerta"><b>⚠ ${c.sinLugar.length} persona${c.sinLugar.length>1?'s asistieron':' asistió'} sin almuerzo asignado.</b> No están en el total. Ver la lista al final.</div>`:''}
     <table><thead><tr><th style="width:24%">Lista 1 · Lugar</th><th style="width:30%">Lista 2 · Lugar a detalle</th><th style="width:12%;text-align:right">Almuerzos</th><th>Quién recibe</th></tr></thead>
     <tbody>${filasRes||'<tr><td colspan="4">Sin almuerzos reportados</td></tr>'}<tr class="tot"><td colspan="2">TOTAL ALMUERZOS</td><td class="n">${c.total}</td><td></td></tr></tbody></table>
     <p class="nota">Si dos o más grupos comen en el mismo lugar, se suman y queda como quien recibe la persona del primer reporte.</p>`;
@@ -130,9 +136,17 @@ export function htmlAlmuerzos(c:ConsolidadoAlmuerzos, proyecto:string):string{
       <div class="nombres">${(()=>{ let n=0; return g.personas.map(p=>{ const k=p.cantidad||1; const desde=n+1; n+=k;
         return `<div><i>${k>1?`${desde}-${n}`:desde}</i><span>${p.recibe?'<span class="dot"></span><b>':''}${esc(p.nombre)}${k>1?` × ${k}`:''}${p.recibe?'</b>':''}<small>${esc(p.especialidad)}${p.adicional?' · adicional':''}</small></span></div>`; }).join(''); })()}</div>
     </div>`).join('');
+  const tabla=(l:Comensal[])=>`<div class="nombres">${l.map((p,i)=>`<div><i>${i+1}</i><span>${esc(p.nombre)}<small>${esc(p.especialidad)}</small></span></div>`).join('')}</div>`;
+  const sin=`<div class="pagina"><h1>PERSONAL SIN ALMUERZO</h1><p class="sub">${esc(fechaLarga(c.fecha))} · quiénes no tienen almuerzo en este reporte</p>
+    <div class="grupo"><div class="gcab" style="background:#fdecec;color:#8a1c1c"><span>⚠ Asistieron y NO tienen almuerzo asignado</span><span>${c.sinLugar.length}</span></div>
+      ${c.sinLugar.length?tabla(c.sinLugar):'<div class="grec" style="background:#ecfdf3;color:#05603a;border-bottom:1px solid #b9c4d3">Todas las personas que asistieron tienen almuerzo asignado.</div>'}</div>
+    <div class="grupo"><div class="gcab" style="background:#eef1f5;color:#344054"><span>No asistieron (no se pide almuerzo)</span><span>${c.noAsistieron.length}</span></div>
+      ${c.noAsistieron.length?tabla(c.noAsistieron):'<div class="grec" style="background:#fff;color:#55657a;border-bottom:1px solid #b9c4d3">Nadie quedó marcado como ausente.</div>'}</div>
+  </div>`;
   return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Almuerzos ${esc(c.fecha)}</title><style>${css}</style></head><body>
     ${resumen}
     ${c.grupos.length?`<div class="pagina"><h1>DESGLOSE POR LUGAR</h1><p class="sub">${esc(fechaLarga(c.fecha))} · <span class="dot"></span>quien recibe los almuerzos</p>${detalle}</div>`:''}
+    ${sin}
   </body></html>`;
 }
 
@@ -148,6 +162,11 @@ export async function excelAlmuerzos(c:ConsolidadoAlmuerzos):Promise<Blob>{
   d.columns=[{header:'Lugar',width:24},{header:'Lugar a detalle',width:30},{header:'N°',width:6},{header:'Nombre',width:34},{header:'Cantidad',width:10},{header:'Especialidad',width:22},{header:'Quién recibe',width:30}];
   c.grupos.forEach(g=>g.personas.forEach((p,i)=>d.addRow([g.lugar1,g.lugar2,i+1,p.adicional?`${p.nombre} (adicional)`:p.nombre,p.cantidad||1,p.especialidad,g.recibe])));
   cab(d);
+  const x=wb.addWorksheet('Sin almuerzo');
+  x.columns=[{header:'Situación',width:40},{header:'Nombre',width:34},{header:'Especialidad',width:22}];
+  c.sinLugar.forEach(p=>x.addRow(['Asistió sin almuerzo asignado',p.nombre,p.especialidad]));
+  c.noAsistieron.forEach(p=>x.addRow(['No asistió',p.nombre,p.especialidad]));
+  cab(x);
   const buf=await wb.xlsx.writeBuffer();
   return new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
 }
