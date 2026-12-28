@@ -2861,6 +2861,14 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial='',bloquea
           setSaving(false); return;
         }
       }
+      // Misma persona con dos documentos del catálogo (p. ej. un dígito distinto): avisar antes de guardar.
+      {
+        const nn=(t:string)=>t.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim().toUpperCase();
+        const vistos=new Map<string,Set<string>>();
+        todas.filter(p=>p.asistio).forEach(p=>{ const k=nn(p.nombre); if(!k) return; if(!vistos.has(k)) vistos.set(k,new Set()); vistos.get(k)!.add(p.documento_personal.trim()); });
+        const dobles=[...vistos.entries()].filter(([,d])=>d.size>1);
+        if(dobles.length&&!window.confirm(`Ojo: ${dobles.map(([n,d])=>`${n} aparece con ${d.size} documentos (${[...d].join(' y ')})`).join('; ')}. Si es la misma persona, quítala de una de las actividades en Planear: si no, se cuenta dos veces. ¿Guardar de todas formas?`)){ setSaving(false); return; }
+      }
       const ahora=new Date().toISOString();
       // La hora del reporte del almuerzo se conserva si no cambió: así "quién reportó primero" no
       // se pierde cada vez que alguien vuelve a guardar la asistencia.
@@ -2975,7 +2983,8 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial='',bloquea
     const{data:adic,error:adErr}=await supabase.from('almuerzos_adicionales').select('*').eq('fecha',fecha).lte('created_at',noCacheTs());
     if(adErr) showToast('err',`No se pudo cargar el personal adicional: ${adErr.message}`);
     return consolidarAlmuerzos(fecha,d.asistArr as unknown as FilaAsistAlmuerzo[],catalogs.lugares_almuerzo||[],
-      doc=>porDoc.get(doc.trim())||nombres.get(doc.trim())||doc, f=>espDeAct.get(f.actividad_id||'')||'', (adic||[]) as AlmuerzoAdicional[]);
+      doc=>porDoc.get(doc.trim())||nombres.get(doc.trim())||doc, f=>espDeAct.get(f.actividad_id||'')||'', (adic||[]) as AlmuerzoAdicional[],
+      f=>!f.actividad_id||espDeAct.has(f.actividad_id));
   }
   async function imprimirAlmuerzos(){
     const win=window.open('','_blank');
