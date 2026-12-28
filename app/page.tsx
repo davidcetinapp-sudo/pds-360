@@ -10,6 +10,8 @@ import { KitAmbientalModule, GrillaModulos, KitDefs, codigoDeQR, type ModuloItem
 import { ICONOS_MODULO } from '@/lib/kit/arte';
 import { limpiarCopias, enviarCola as enviarColaKit, pendientesDe as pendientesKit } from '@/lib/kit/cola';
 import { ZodmeModule } from '@/components/Zodme';
+import { HumectacionModule } from '@/components/Humectacion';
+import { enviarColaHum, pendientesHum, limpiarCopiasHum } from '@/lib/humectacion/cola';
 import { limpiarCopiasZodme, enviarCola as enviarColaZodme, pendientesDe as pendientesZodme } from '@/lib/zodme/cola';
 import { ResponsiveContainer, RadialBarChart, RadialBar, PolarAngleAxis, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, BarChart, Bar, PieChart, Pie, Cell, Legend, ComposedChart, ReferenceLine } from 'recharts';
 import { LibroExcel, leerFilasExcel } from '@/lib/excel';
@@ -18,7 +20,7 @@ import { consolidarAlmuerzos, htmlAlmuerzos, excelAlmuerzos, type LugarAlmuerzo,
 import { PROYECTO_NOMBRE } from '@/lib/proyecto';
 
 // ── TIPOS ─────────────────────────────────────────────────────────
-type AppView = 'home'|'especialidad'|'configuracion'|'direccion'|'insp'|'kit'|'registros'|'zodme'|'planear'|'asistencia'|'reporte'|'solicitudes'|'dashboard'|'informes'|'catalogos'|'maquinaria'|'config_act'|'usuarios';
+type AppView = 'home'|'especialidad'|'configuracion'|'direccion'|'insp'|'kit'|'registros'|'zodme'|'humectacion'|'planear'|'asistencia'|'reporte'|'solicitudes'|'dashboard'|'informes'|'catalogos'|'maquinaria'|'config_act'|'usuarios';
 
 interface EspAct  { id:string; especialidad_es:string; especialidad_en:string; actividad_es:string; actividad_en:string; activo?:boolean; }
 interface Area     { id:string; area_es:string; area_en:string; activo?:boolean; }
@@ -806,18 +808,18 @@ export default function App() {
   const vistaRef=useRef(view);
   useEffect(()=>{
     vistaRef.current=view; if(!profile) return;
-    const t=setTimeout(()=>setPendTel(pendientesZodme(profile.id)+pendientesKit(profile.id)),0);   // al cambiar de pantalla
+    const t=setTimeout(()=>setPendTel(pendientesZodme(profile.id)+pendientesKit(profile.id)+pendientesHum(profile.id)),0);   // al cambiar de pantalla
     return()=>clearTimeout(t);
   },[view,profile]);
   const enviarPendientes=useCallback(async(avisar=false)=>{
     const uid=profile?.id; if(!uid) return 0;
-    if(!pendientesZodme(uid)&&!pendientesKit(uid)){ setPendTel(0); return 0; }
-    const[z,k]=await Promise.all([enviarColaZodme(),enviarColaKit()]);
-    const quedan=z.pendientes+k.pendientes; setPendTel(quedan);
+    if(!pendientesZodme(uid)&&!pendientesKit(uid)&&!pendientesHum(uid)){ setPendTel(0); return 0; }
+    const[z,k,h]=await Promise.all([enviarColaZodme(),enviarColaKit(),enviarColaHum()]);
+    const quedan=z.pendientes+k.pendientes+h.pendientes; setPendTel(quedan);
     // Dentro de los módulos ZODME y Kit el aviso lo da el propio módulo.
-    if(vistaRef.current!=='zodme'&&vistaRef.current!=='kit'){
-      const partes=[z.enviados?`${z.enviados} ${z.enviados===1?'registro del ZODME':'registros del ZODME'}`:'',k.enviadas?`${k.enviadas} ${k.enviadas===1?'inspección de kit':'inspecciones de kit'}`:''].filter(Boolean);
-      if(z.error||k.error) showToast('err',`Un registro guardado en el teléfono no se pudo enviar: ${z.error||k.error}`);
+    if(vistaRef.current!=='zodme'&&vistaRef.current!=='kit'&&vistaRef.current!=='humectacion'){
+      const partes=[z.enviados?`${z.enviados} ${z.enviados===1?'registro del ZODME':'registros del ZODME'}`:'',k.enviadas?`${k.enviadas} ${k.enviadas===1?'inspección de kit':'inspecciones de kit'}`:'',h.enviados?`${h.enviados} ${h.enviados===1?'recorrido de humectación':'recorridos de humectación'}`:''].filter(Boolean);
+      if(z.error||k.error||h.error) showToast('err',`Un registro guardado en el teléfono no se pudo enviar: ${z.error||k.error||h.error}`);
       else if(partes.length) showToast('ok',`Ya hay señal: se enviaron ${partes.join(' y ')} guardados en el teléfono`);
       else if(avisar&&quedan) showToast('info','Sigue sin señal. Se enviarán solos al volver la conexión.');
     }
@@ -839,7 +841,7 @@ export default function App() {
   async function handleLogout(){
     // No cerrar sesión con registros sin enviar sin avisar: quedan en el teléfono y se envían
     // cuando este mismo usuario vuelva a entrar (nunca a nombre de otro).
-    if(profile&&(pendientesZodme(profile.id)||pendientesKit(profile.id))){
+    if(profile&&(pendientesZodme(profile.id)||pendientesKit(profile.id)||pendientesHum(profile.id))){
       const quedan=await enviarPendientes();
       if(quedan&&!window.confirm(`Hay ${quedan} ${quedan===1?'registro guardado':'registros guardados'} en este teléfono que aún no se ${quedan===1?'ha':'han'} enviado porque no hay señal.\n\nNo se pierden: se enviarán cuando vuelvas a entrar con tu usuario y haya señal.\n\nSi cierras sesión, para volver a entrar necesitarás señal.\n\n¿Cerrar sesión de todas formas?`)) return;
       if(quedan) return cerrarSesion();
@@ -853,7 +855,7 @@ export default function App() {
     // Sin señal la librería no alcanza al servidor y deja la sesión guardada: se borra del teléfono igual.
     if(error){ try{ Object.keys(localStorage).filter(k=>/^sb-.+-auth-token/.test(k)).forEach(k=>localStorage.removeItem(k)); }catch{} }
     try{ localStorage.removeItem(CLAVE_PERFIL); localStorage.removeItem(CLAVE_CATALOGOS); }catch{}
-    limpiarCopias(); limpiarCopiasZodme();
+    limpiarCopias(); limpiarCopiasZodme(); limpiarCopiasHum();
     setProfile(null); setCatalogs(null); setView('home');
   }
 
@@ -890,7 +892,7 @@ export default function App() {
           <span><b>Hay una versión nueva de la app.</b> Actualiza antes de guardar para no perder información.</span>
           <button className="shrink-0 rounded-lg bg-white text-marca font-bold px-3 py-1.5" onClick={()=>window.location.reload()}>Actualizar</button>
         </div>}
-        {pendTel>0&&view!=='zodme'&&view!=='kit'&&<div className="mb-3 rounded-xl bg-sol-claro border border-[#f2d675] text-sol-osc px-4 py-2.5 text-sm flex items-center justify-between gap-3">
+        {pendTel>0&&view!=='zodme'&&view!=='kit'&&view!=='humectacion'&&<div className="mb-3 rounded-xl bg-sol-claro border border-[#f2d675] text-sol-osc px-4 py-2.5 text-sm flex items-center justify-between gap-3">
           <span><b>{pendTel} {pendTel===1?'registro guardado':'registros guardados'} en el teléfono, sin enviar.</b> Se envían solos cuando haya señal.</span>
           <button className="btn-secondary !min-h-[36px] text-xs shrink-0" onClick={()=>{ void enviarPendientes(true); }}>Enviar ahora</button></div>}
         {view==='home'       &&<HomeScreen user={u} setView={cambiarVista} notifs={notifs} catalogs={catalogs} onEntrarEsp={setEspActiva}/>}
@@ -898,6 +900,7 @@ export default function App() {
         {view==='insp'&&<InspeccionesHub setView={cambiarVista} esp={catalogs?.especialidades_actividades.find(x=>x.id===espActiva)?.especialidad_es||''}/>}
         {view==='registros'&&<RegistrosHub setView={cambiarVista} esp={catalogs?.especialidades_actividades.find(x=>x.id===espActiva)?.especialidad_es||''}/>}
         {view==='zodme'&&<ZodmeModule key={espActiva===TODAS?'dir':'amb'} user={u} areas={catalogs?.areas||[]} showToast={showToast} inicial={espActiva===TODAS?'reportes':'dia'}/>}
+        {view==='humectacion'&&<HumectacionModule key={espActiva===TODAS?'dir':'amb'} user={u} showToast={showToast} inicial={espActiva===TODAS?'vivo':undefined}/>}
         {view==='kit'&&<KitAmbientalModule key={espActiva===TODAS?'dir':'amb'} user={u} areas={catalogs?.areas||[]} showToast={showToast}
           inicial={espActiva===TODAS&&!kitQR?'resultados':'lista'} kitInicial={kitQR} onKitInicialUsado={()=>setKitQR('')}/>}
         {view==='planear'    &&canPlanear&&<PlaneacionModule key={espActiva} user={u} catalogs={catalogs} maquinaria={maquinaria} showToast={showToast} readOnly={u.rol==='cliente'} espInicial={espActiva===TODAS?'':espActiva} consolidado={espActiva===TODAS}/>}
@@ -1247,7 +1250,7 @@ function HomeScreen({user,setView,notifs,catalogs,onEntrarEsp}:{
 
 // ── BARRA DE RUTA ─────────────────────────────────────────────────
 // Muestra dónde está el usuario (Forestal · Planeación, Dirección · Informes…) y cómo volver.
-const NOMBRE_VISTA:Partial<Record<AppView,string>>={insp:'Inspecciones',kit:'Inspección Kit Ambiental',registros:'Registros',zodme:'Control ZODME',planear:'Planeación',asistencia:'Asistencia',reporte:'Reporte del día',dashboard:'Dashboard',informes:'Informes',
+const NOMBRE_VISTA:Partial<Record<AppView,string>>={insp:'Inspecciones',kit:'Inspección Kit Ambiental',registros:'Registros',zodme:'Control ZODME',humectacion:'Humectación de vías',planear:'Planeación',asistencia:'Asistencia',reporte:'Reporte del día',dashboard:'Dashboard',informes:'Informes',
   solicitudes:'Solicitudes',maquinaria:'Maquinaria',config_act:'Configurar actividades',catalogos:'Catálogos',usuarios:'Usuarios'};
 function RutaActual({view,espActiva,catalogs,setView}:{view:AppView;espActiva:string;catalogs:Catalogs|null;setView:(v:AppView)=>void}){
   const nombre=NOMBRE_VISTA[view]; if(!nombre) return null;
@@ -1255,7 +1258,7 @@ function RutaActual({view,espActiva,catalogs,setView}:{view:AppView;espActiva:st
   let padre:{texto:string;vista:AppView}|null=null;
   if(deConfig) padre={texto:'Configuración',vista:'configuracion'};
   else if(view==='kit'&&espActiva!==TODAS) padre={texto:'Inspecciones',vista:'insp'};
-  else if(view==='zodme'&&espActiva!==TODAS) padre={texto:'Registros',vista:'registros'};
+  else if((view==='zodme'||view==='humectacion')&&espActiva!==TODAS) padre={texto:'Registros',vista:'registros'};
   else if(espActiva===TODAS) padre={texto:'Dirección',vista:'direccion'};
   else if(espActiva){ const e=catalogs?.especialidades_actividades.find(x=>x.id===espActiva); if(e) padre={texto:e.especialidad_es,vista:'especialidad'}; }
   if(!padre) return null;
@@ -1307,7 +1310,8 @@ function DireccionHub({user,setView}:{user:Profile;setView:(v:AppView)=>void}){
     {key:'dashboard',label:'Dashboard',icono:'avance',ayuda:'Avance, metas, asistencia, maquinaria e incidentes'},
     {key:'kit',label:'Inspección Kit Ambiental',icono:'check',ayuda:'Resumen o detalle de los kits, inspecciones y hallazgos'},
     {key:'zodme',label:'Control ZODME',icono:'maquina',ayuda:'Viajes y volúmenes por rango de fechas, Excel y PDF del F-AM-502-12'},
-  ] as {key:AppView;label:string;icono:string;ayuda:string}[]).filter(t=>t.key==='kit'||t.key==='zodme'||ok.has(t.key));
+    {key:'humectacion',label:'Humectación de vías',icono:'humectacion',ayuda:'Carrotanques en vivo: regando o en tránsito; recorridos, Excel F-AM-509-12 y SIG'},
+  ] as {key:AppView;label:string;icono:string;ayuda:string}[]).filter(t=>t.key==='kit'||t.key==='zodme'||(t.key==='humectacion'&&user.rol!=='cliente')||ok.has(t.key));
   return <MenuFunciones titulo="Dirección" subtitulo="Todo el proyecto, todas las especialidades" icono="avance" oscuro items={items} setView={setView}><TorreControl/></MenuFunciones>;
 }
 
@@ -1432,7 +1436,8 @@ function RegistrosHub({setView,esp}:{setView:(v:AppView)=>void;esp:string}){
     <div className="space-y-6 max-w-4xl mx-auto">
       <section><h1 className="text-2xl font-bold tracking-tight">Registros</h1><p className="text-[13px] text-suave">{esp||'Especialidad'} · los formatos se agregan uno a uno</p></section>
       {esAmbiental(esp)
-        ?<GrillaModulos items={[{key:'zodme',label:'Control ZODME',sub:'F-AM-502-12',icono:'zodme',nuevo:true,onClick:()=>setView('zodme')}]}/>
+        ?<GrillaModulos items={[{key:'zodme',label:'Control ZODME',sub:'F-AM-502-12',icono:'zodme',onClick:()=>setView('zodme')},
+          {key:'humectacion',label:'Humectación de vías',sub:'F-AM-509-12',icono:'humectacion',nuevo:true,onClick:()=>setView('humectacion')}]}/>
         :<SinFormatos tipo="registro" esp={esp||'esta especialidad'}/>}
     </div>
   );
