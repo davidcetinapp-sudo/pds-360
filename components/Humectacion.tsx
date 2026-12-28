@@ -84,6 +84,42 @@ function tramosDe(r: Recorrido, pos: Posicion[], indice: IndiceVias | null): Tra
   return t.length ? t : (r.fin || r.agua_agotada) ? [tramoSinGPS(datos)] : [];
 }
 
+/** Trazo resumido para guardar en el recorrido: un punto cada 15 s. */
+function hacerTrazo(pos: Posicion[]): [number, number, number][] {
+  return adelgazar(pos, 15).map(p => [Math.round(Date.parse(p.ts) / 1000), Math.round(p.lat * 1e6) / 1e6, Math.round(p.lon * 1e6) / 1e6]);
+}
+/** Ubicaciones de un recorrido: las guardadas; si ya se borraron (pasados 3 días), su trazo resumido. */
+async function posicionesRec(r: Recorrido): Promise<Posicion[]> {
+  const p = r.carrotanque_id ? await posicionesDe(r.carrotanque_id, r.inicio, r.fin || r.agua_agotada || new Date().toISOString()).catch(() => [] as Posicion[]) : [];
+  if (p.length || !r.trazo?.length) return p;
+  return r.trazo.map(([t, lat, lon]) => ({ ts: new Date(t * 1000).toISOString(), lat, lon }));
+}
+/**
+ * Fija los tramos (y el trazo) de los recorridos finalizados que aún no los tienen, cuando ya llegó todo:
+ * Traccar mandó ubicaciones posteriores al fin, o pasaron 3 días. Desde ese momento las ubicaciones
+ * sueltas del recorrido se pueden borrar (la base las borra 3 días después).
+ */
+async function fijarPendientes(recs: Recorrido[], indice: IndiceVias | null, uid: string, todos: boolean, pos: Record<string, Posicion[]> = {}) {
+  const pend = recs.filter(r => r.estado === 'finalizado' && r.fin && !r.tramos?.length && r.carrotanque_id && (todos || r.usuario_id === uid));
+  if (!indice || !pend.length) return 0;
+  const { data: frescos, error } = await supabase.from('hum_carrotanques').select('id,ult_ts');
+  if (error) return 0;
+  let n = 0;
+  for (const r of pend) {
+    const c = (frescos || []).find(x => x.id === r.carrotanque_id) as { ult_ts?: string | null } | undefined;
+    const listo = (c?.ult_ts && Date.parse(c.ult_ts) >= Date.parse(r.fin!)) || Date.now() - Date.parse(r.fin!) > 72 * 3600000;
+    if (!listo) continue;
+    const p = pos[r.id] ?? await posicionesDe(r.carrotanque_id!, r.inicio, r.fin!).catch(() => null);
+    if (!p) continue;
+    const t = tramosDe(r, p, indice);
+    if (!t.length) continue;
+    const trazo = p.length ? hacerTrazo(p) : null;
+    const { error: e } = await supabase.from('hum_recorridos').update({ tramos: t, trazo }).eq('id', r.id);
+    if (!e) { r.tramos = t; r.trazo = trazo; n++; }
+  }
+  return n;
+}
+
 // ══════════════════════════════════════════════════════════════════════
 export function HumectacionModule({ user, showToast, inicial }: { user: Profile; showToast: Toast; inicial?: VistaHum }) {
   const registra = puedeRegistrarHum(user);
@@ -165,6 +201,8 @@ function Operador({ user, insp, carros, vias, indice, showToast }: { user: Profi
   const[hoy, setHoy] = useState<Recorrido[]>(() => typeof window !== 'undefined' ? leerHoy(hoyISO()) : []);
   const[ocupado, setOcupado] = useState(false);
   const posRef = useRef<GeolocationPosition | null>(null);
+  const indiceRef = useRef(indice);
+  useEffect(() => { indiceRef.current = indice; }, [indice]);
   const carro = carros.find(c => c.id === (actual?.carrotanque_id || carroId)) || null;
 
   useEffect(() => { const t = setInterval(() => setAhora(Date.now()), 5000); return () => clearInterval(t); }, []);
@@ -175,6 +213,9 @@ function Operador({ user, insp, carros, vias, indice, showToast }: { user: Profi
     const { data } = await supabase.from('hum_recorridos').select('*').eq('fecha', f).eq('usuario_id', user.id).order('inicio', { ascending: false });
     const m = new Map<string, Recorrido>(); for (const r of (data || []) as Recorrido[]) m.set(r.id, r); for (const r of loc) m.set(r.id, r);
     setHoy([...m.values()].filter(r => r.estado === 'finalizado').sort((a, b) => b.inicio.localeCompare(a.inicio)));
+    // Los recorridos propios de los últimos días que quedaron sin tramos se completan solos
+    const { data: pend } = await supabase.from('hum_recorridos').select('*').eq('usuario_id', user.id).eq('estado', 'finalizado').is('tramos', null).gte('fecha', sumarDias(f, -5));
+    if (pend?.length) void fijarPendientes(pend as Recorrido[], indiceRef.current, user.id, false);
   }, [user.id]);
   useEffect(() => { const t = setTimeout(() => { void cargarHoy(); }, 0); return () => clearTimeout(t); }, [cargarHoy]);
 
@@ -306,16 +347,17 @@ function Operador({ user, insp, carros, vias, indice, showToast }: { user: Profi
     const pausas = actual.pausas.map(x => x.hasta ? x : { ...x, hasta: finalizando.fin });
     const base: Recorrido = { ...actual, pausas, estado: 'finalizado', fin: finalizando.fin, fin_lat: finalizando.lat, fin_lon: finalizando.lon, agua_total_m3: agua, observacion: obs.trim() || null };
     // Tramos con lo que haya: si Traccar ya mandó todo hasta el final, se guardan fijos; si no, se calculan después.
-    let tramos: Tramo[] = []; let fijo = false;
+    let tramos: Tramo[] = []; let fijo = false; let todasPos: Posicion[] = [];
     try {
       const p = actual.carrotanque_id ? await posicionesDe(actual.carrotanque_id, actual.inicio, finalizando.fin) : [];
       const todas = actual.carrotanque_id ? conLocales(actual.carrotanque_id, actual.inicio, finalizando.fin, p) : [];
-      tramos = tramosDe({ ...base, tramos: null }, todas.length ? todas : track, indice);
+      todasPos = todas.length ? todas : track;
+      tramos = tramosDe({ ...base, tramos: null }, todasPos, indice);
       const { data: u } = actual.carrotanque_id ? await supabase.from('hum_posiciones').select('ts').eq('carrotanque_id', actual.carrotanque_id).eq('fuente', 'traccar').order('ts', { ascending: false }).limit(1) : { data: null };
       const ultTs = (u?.[0]?.ts as string | undefined) ?? null;
       fijo = !!ultTs && ultTs >= finalizando.fin;
     } catch { tramos = tramosDe({ ...base, tramos: null }, track, indice); }
-    const r = guardar({ ...base, tramos: fijo ? tramos : null });
+    const r = guardar({ ...base, tramos: fijo ? tramos : null, trazo: fijo && todasPos.length ? hacerTrazo(todasPos) : null });
     setOcupado(false); setFinalizando(null);
     if (r) { setResumen({ r, tramos, provisional: !fijo }); showToast('ok', 'Recorrido guardado'); void cargarHoy(); }
   }
@@ -630,21 +672,10 @@ function Recorridos({ user, carros, insp, vias, indice, showToast }: { user: Pro
     // Los recorridos sin tramos fijos se calculan con sus ubicaciones (y se fijan si ya llegó todo)
     const faltan = out.filter(r => !r.tramos?.length && r.carrotanque_id);
     const m: Record<string, Posicion[]> = {};
-    for (const r of faltan) {
-      try { m[r.id] = await posicionesDe(r.carrotanque_id!, r.inicio, r.fin || r.agua_agotada || new Date().toISOString()); } catch { m[r.id] = []; }
-    }
+    for (const r of faltan) m[r.id] = await posicionesRec(r);
     setPosDe(p => ({ ...p, ...m }));
-    const { data: frescos } = faltan.length ? await supabase.from('hum_carrotanques').select('id,ult_ts') : { data: null };
-    if (indice) for (const r of faltan) {
-      if (r.estado !== 'finalizado' || !r.fin) continue;
-      const c = ((frescos || carros) as { id: string; ult_ts?: string | null }[]).find(x => x.id === r.carrotanque_id);
-      const listo = (c?.ult_ts && c.ult_ts >= r.fin) || Date.now() - Date.parse(r.fin) > 6 * 3600000;
-      if (!listo || !(r.usuario_id === user.id || puedeConfigurar(user))) continue;
-      const t = tramosDe(r, m[r.id] || [], indice);
-      if (t.length) { await supabase.from('hum_recorridos').update({ tramos: t }).eq('id', r.id); r.tramos = t; }
-    }
-    setRecs([...out]);
-  }, [desde, hasta, indice, carros, user, showToast]);
+    if (await fijarPendientes(faltan, indice, user.id, puedeConfigurar(user), m)) setRecs([...out]);
+  }, [desde, hasta, indice, user, showToast]);
   useEffect(() => { const t = setTimeout(() => { void cargar(); }, 0); return () => clearTimeout(t); }, [cargar]);
 
   const conTramos = useMemo(() => recs.map(r => ({ ...r, tramos: tramosDe(r, posDe[r.id] || [], indice) })), [recs, posDe, indice]);
@@ -670,7 +701,7 @@ function Recorridos({ user, carros, insp, vias, indice, showToast }: { user: Pro
     let vivo = true;
     const p = posDe[elegido.id];
     if (p) { const t = setTimeout(() => setPosSel(p), 0); return () => clearTimeout(t); }
-    posicionesDe(elegido.carrotanque_id, elegido.inicio, elegido.fin || elegido.agua_agotada || new Date().toISOString()).then(x => { if (vivo) setPosSel(x); }).catch(() => {});
+    posicionesRec(elegido).then(x => { if (vivo) setPosSel(x); }).catch(() => {});
     return () => { vivo = false; };
   }, [elegido?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const lineasSel: Linea[] = elegido && posSel.length > 1 ? [{ id: elegido.id, color: '#22c55e', puntos: adelgazar(posSel, 5).map(p => [p.lat, p.lon]) }] : [];
@@ -705,7 +736,7 @@ function Recorridos({ user, carros, insp, vias, indice, showToast }: { user: Pro
     const out: { rec: Recorrido; puntos: Posicion[] }[] = [];
     for (const r of filtrados) {
       let p = posDe[r.id];
-      if (!p && r.carrotanque_id) p = await posicionesDe(r.carrotanque_id, r.inicio, r.fin || r.agua_agotada || new Date().toISOString()).catch(() => []);
+      if (!p) p = await posicionesRec(r);
       out.push({ rec: r, puntos: adelgazar(p || [], 5) });
     }
     return out;

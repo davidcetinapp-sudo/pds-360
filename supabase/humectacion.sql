@@ -200,3 +200,66 @@ begin
 end $$;
 revoke all on function public.hum_recibir_app(uuid, jsonb) from public, anon;
 grant execute on function public.hum_recibir_app(uuid, jsonb) to authenticated;
+
+-- ── Limpieza de ubicaciones (para no llenar la base) ────────────────────
+-- Cada recorrido guarda sus tramos (lo que pide el F-AM-509-12) y un trazo resumido (un punto cada ~15 s)
+-- para el mapa y los exportes. Las ubicaciones sueltas se borran:
+--   · las de un recorrido, 3 días después de que sus tramos quedaron guardados;
+--   · las de tránsito (fuera de todo recorrido), 3 días después de tomadas.
+-- Lo que aún no tiene tramos guardados (recorrido abierto o sin calcular) no se borra.
+alter table public.hum_recorridos add column if not exists trazo jsonb;              -- [[segundos_unix, lat, lon], …]
+alter table public.hum_recorridos add column if not exists tramos_fijados timestamptz; -- cuándo quedaron guardados los tramos
+
+create or replace function public.hum_marcar_tramos() returns trigger language plpgsql as $$
+begin
+  if new.tramos is null or jsonb_typeof(new.tramos) <> 'array' or jsonb_array_length(new.tramos) = 0 then
+    new.tramos_fijados := null;
+  elsif tg_op = 'INSERT' or old.tramos is null then
+    new.tramos_fijados := now();
+  else
+    new.tramos_fijados := coalesce(old.tramos_fijados, now());
+  end if;
+  return new;
+end $$;
+drop trigger if exists hum_recorridos_tramos on public.hum_recorridos;
+create trigger hum_recorridos_tramos before insert or update on public.hum_recorridos
+  for each row execute function public.hum_marcar_tramos();
+update public.hum_recorridos set tramos_fijados = coalesce(updated_at, now())
+ where tramos_fijados is null and tramos is not null and jsonb_typeof(tramos) = 'array' and jsonb_array_length(tramos) > 0;
+
+create table if not exists public.hum_mantenimiento (clave text primary key, ult timestamptz not null);
+alter table public.hum_mantenimiento enable row level security;   -- sin políticas: solo las funciones internas
+
+create or replace function public.hum_limpiar_posiciones() returns integer
+language plpgsql security definer set search_path = public as $$
+declare n integer;
+begin
+  delete from public.hum_posiciones p
+   where p.ts < now() - interval '3 days'
+     and not exists (
+       select 1 from public.hum_recorridos r
+        where r.carrotanque_id = p.carrotanque_id
+          and p.ts >= r.inicio - interval '1 minute'
+          and p.ts <= coalesce(r.fin, r.agua_agotada, now()) + interval '1 minute'
+          and (r.tramos_fijados is null or r.tramos_fijados > now() - interval '3 days'));
+  get diagnostics n = row_count;
+  insert into public.hum_mantenimiento values ('limpieza', now()) on conflict (clave) do update set ult = excluded.ult;
+  return n;
+end $$;
+revoke all on function public.hum_limpiar_posiciones() from public, anon, authenticated;
+
+-- Se ejecuta sola, como mucho una vez por hora, cuando llegan ubicaciones de Traccar.
+create or replace function public.hum_recibir_traccar(p_codigo text, p_puntos jsonb)
+returns integer language plpgsql security definer set search_path = public as $$
+declare v uuid; n integer;
+begin
+  select id into v from public.hum_carrotanques where upper(trim(codigo)) = upper(trim(p_codigo)) and activo;
+  if v is null then return -1; end if;
+  n := public.hum_guardar_puntos(v, p_puntos, 'traccar');
+  if not exists (select 1 from public.hum_mantenimiento where clave = 'limpieza' and ult > now() - interval '1 hour') then
+    perform public.hum_limpiar_posiciones();
+  end if;
+  return n;
+end $$;
+revoke all on function public.hum_recibir_traccar(text, jsonb) from public;
+grant execute on function public.hum_recibir_traccar(text, jsonb) to anon, authenticated;

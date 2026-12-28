@@ -16,6 +16,8 @@ export interface Recorrido {
   clima: Clima | null; estado: EstadoRec; inicio: string; agua_agotada: string | null; fin: string | null; pausas: Pausa[];
   inicio_lat: number | null; inicio_lon: number | null; agua_lat: number | null; agua_lon: number | null; fin_lat: number | null; fin_lon: number | null;
   agua_total_m3: number | null; observacion: string | null; tramos: Tramo[] | null;
+  /** Trazo resumido [segundos_unix, lat, lon] (queda cuando las ubicaciones sueltas ya se borraron). */
+  trazo?: [number, number, number][] | null; tramos_fijados?: string | null;
   usuario_id?: string | null; created_at?: string; updated_at?: string;
 }
 export interface PuntoApp { ts: string; lat: number; lon: number; vel?: number; rumbo?: number; prec?: number; carro: string }
@@ -62,7 +64,7 @@ export function esErrorDeRed(e: unknown) {
 }
 
 export function fila(r: Recorrido) {
-  const { created_at, updated_at, ...resto } = r; void created_at; void updated_at;
+  const { created_at, updated_at, tramos_fijados, ...resto } = r; void created_at; void updated_at; void tramos_fijados;
   return resto;
 }
 
