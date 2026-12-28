@@ -417,7 +417,7 @@ function buildReporteAsistDia(
   const porDoc=new Map<string,{fila:number;asistio:boolean;motivo:string;cargo:string}[]>();
   asist.forEach(a=>{
     const i=idx.get(a.actividad_id as string); if(i===undefined) return;
-    const doc=a.documento_personal as string;
+    const doc=String(a.documento_personal??'').trim();
     if(!porDoc.has(doc)) porDoc.set(doc,[]);
     porDoc.get(doc)!.push({fila:i,asistio:!!a.asistio,motivo:(a.motivo_ausencia as string)||'',cargo:cargoDe(a)});
   });
@@ -436,8 +436,8 @@ function buildReporteAsistDia(
   const suma=(k:'incapacidad'|'inasistencia'|'asistencia'|'total')=>filas.reduce((s,f)=>s+f[k],0);
   const registrados=new Set(porDoc.keys());
   const activos=new Set<string>();
-  persCat.filter(p=>p.activo!==false).forEach(p=>activos.add(p.documento));
-  lideres.filter(l=>l.activo!==false).forEach(l=>activos.add(l.documento));
+  persCat.filter(p=>p.activo!==false).forEach(p=>activos.add(p.documento.trim()));
+  lideres.filter(l=>l.activo!==false).forEach(l=>activos.add(l.documento.trim()));
   const porEspecialidad=idsEsp.length>0;
   return {
     cargos,filas,
@@ -790,6 +790,19 @@ export default function App() {
   // ── Registros guardados sin señal (ZODME e inspecciones de kit) ─────────
   // Se envían solos desde cualquier pantalla: al abrir la app, al volver la señal, al volver a la app y cada minuto.
   const[pendTel,setPendTel]=useState(0);
+  // Aviso de versión nueva: con la app abierta desde antes de una actualización se seguía guardando
+  // con la versión vieja (así se perdieron los almuerzos del 27 de diciembre).
+  const[versionNueva,setVersionNueva]=useState(false);
+  useEffect(()=>{
+    const mia=process.env.NEXT_PUBLIC_VERSION_APP;
+    if(!mia||mia==='local') return;
+    const revisar=()=>{ if(document.visibilityState!=='visible') return;
+      fetch('/api/version',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(j=>{ if(j?.v&&j.v!=='local'&&j.v!==mia) setVersionNueva(true); }).catch(()=>{}); };
+    revisar();
+    document.addEventListener('visibilitychange',revisar);
+    const t=setInterval(revisar,5*60000);
+    return()=>{ document.removeEventListener('visibilitychange',revisar); clearInterval(t); };
+  },[]);
   const vistaRef=useRef(view);
   useEffect(()=>{
     vistaRef.current=view; if(!profile) return;
@@ -873,6 +886,10 @@ export default function App() {
       <Header user={u} onLogout={handleLogout} setView={cambiarVista} currentView={view} notifs={notifs} onReadNotifs={marcarLeidas}/>
       <main className="flex-1 p-3 sm:p-5 pb-28 md:pb-5 max-w-7xl mx-auto w-full">
         <RutaActual view={view} espActiva={espActiva} catalogs={catalogs} setView={cambiarVista}/>
+        {versionNueva&&<div role="alert" className="mb-3 rounded-xl bg-marca text-white px-4 py-3 text-sm flex items-center justify-between gap-3">
+          <span><b>Hay una versión nueva de la app.</b> Actualiza antes de guardar para no perder información.</span>
+          <button className="shrink-0 rounded-lg bg-white text-marca font-bold px-3 py-1.5" onClick={()=>window.location.reload()}>Actualizar</button>
+        </div>}
         {pendTel>0&&view!=='zodme'&&view!=='kit'&&<div className="mb-3 rounded-xl bg-sol-claro border border-[#f2d675] text-sol-osc px-4 py-2.5 text-sm flex items-center justify-between gap-3">
           <span><b>{pendTel} {pendTel===1?'registro guardado':'registros guardados'} en el teléfono, sin enviar.</b> Se envían solos cuando haya señal.</span>
           <button className="btn-secondary !min-h-[36px] text-xs shrink-0" onClick={()=>{ void enviarPendientes(true); }}>Enviar ahora</button></div>}
@@ -2666,14 +2683,18 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial='',bloquea
       if(!actsArr.length){ setGrupos([]); setLoading(false); return; }
       const actIds=actsArr.map(a=>a.id as string);
       const[{data:pa},{data:asistExist},{data:todasActs},{data:adicExist}]=await Promise.all([
-        supabase.from('personal_asignado').select('*').in('actividad_programada_id',actIds).lte('created_at',noCacheTs()),
-        supabase.from('asistencia_real').select('*').eq('fecha',fecha).in('actividad_id',actIds).lte('created_at',noCacheTs()),
+        supabase.from('personal_asignado').select('*').eq('fecha',fecha).lte('created_at',noCacheTs()),
+        supabase.from('asistencia_real').select('*').eq('fecha',fecha).lte('created_at',noCacheTs()),
         supabase.from('actividades_programadas').select('*').eq('fecha',fecha).lte('created_at',noCacheTs()),
         supabase.from('almuerzos_adicionales').select('*').eq('fecha',fecha).in('actividad_id',actIds).lte('created_at',noCacheTs()),
       ]);
       const adicArr=(adicExist||[]) as Record<string,unknown>[];
       setActsDelDia((todasActs||[]) as Record<string,unknown>[]);
-      const paArr=(pa||[]) as Record<string,unknown>[];
+      // Se trae la planeación y la asistencia de todo el día: quien tuvo "cambio de actividad" tiene
+      // su fila en una actividad de otra especialidad y también hay que encontrarla.
+      const paDia=(pa||[]) as Record<string,unknown>[];
+      const actIdSet=new Set(actIds);
+      const paArr=paDia.filter(p=>actIdSet.has(p.actividad_programada_id as string));
       const personalIds=[...new Set(paArr.map(p=>p.personal_id as string))];
       let personalMap:Record<string,{nombre:string;cargo_es:string}>={};
       if(personalIds.length){
@@ -2688,18 +2709,28 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial='',bloquea
       // por documento y, para el líder, se busca la fila que corresponde EXACTAMENTE a esta
       // actividad (por actividad_id), no cualquiera del mismo documento.
       const asistExistArr=(asistExist||[]) as Record<string,unknown>[];
-      const asistByDoc=new Map<string,Record<string,unknown>>();
       const asistPorDoc=new Map<string,Record<string,unknown>[]>();
-      // Documento sin espacios (el catálogo tiene algunos con espacios) y, si hay fila sin enviar y
-      // fila ya ligada al reporte, manda la que no se ha enviado.
+      // Documento sin espacios: el catálogo tiene algunos con espacios al inicio.
       const dk=(v:unknown)=>String(v??'').trim();
       asistExistArr.forEach(a=>{
         const doc=dk(a.documento_personal);
-        const prev=asistByDoc.get(doc);
-        if(!prev||(prev.reporte_id&&!a.reporte_id)) asistByDoc.set(doc,a);
         if(!asistPorDoc.has(doc)) asistPorDoc.set(doc,[]);
         asistPorDoc.get(doc)!.push(a);
       });
+      // Actividades del día donde cada documento está planeado o es líder.
+      const planeadoEn=new Map<string,Set<string>>();
+      const marcar=(doc:string,act:string)=>{ if(!planeadoEn.has(doc)) planeadoEn.set(doc,new Set()); planeadoEn.get(doc)!.add(act); };
+      paDia.forEach(p=>marcar(dk(p.documento_personal),p.actividad_programada_id as string));
+      ((todasActs||[]) as Record<string,unknown>[]).forEach(a=>{ const l=catalogs.lideres.find(x=>x.id===a.lider_id as string); if(l) marcar(dk(l.documento),a.id as string); });
+      // Fila guardada de una persona para ESTA actividad: la de esta actividad, o la de un cambio de
+      // actividad (otra actividad donde no estaba planeada). Si hay sin enviar y enviada, manda la sin enviar.
+      const filaDe=(doc:string,actId:string)=>{
+        const rs=asistPorDoc.get(doc)||[];
+        const plan=planeadoEn.get(doc)||new Set<string>();
+        const cand=rs.filter(r=>r.actividad_id===actId);
+        const elegidas=cand.length?cand:rs.filter(r=>!plan.has(r.actividad_id as string));
+        return elegidas.find(r=>!r.reporte_id)||elegidas[0];
+      };
 
       const gruposArr:AsistActividadGrupo[]=actsArr.map(a=>{
         const actRow=catalogs.especialidades_actividades.find(e=>e.id===a.actividad_id as string);
@@ -2707,7 +2738,7 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial='',bloquea
         const liderRow=catalogs.lideres.find(l=>l.id===a.lider_id as string);
         const personas:AsistPersonaForm[]=paArr.filter(p=>p.actividad_programada_id===a.id as string).map(p=>{
           const info=personalMap[p.personal_id as string]||{nombre:p.documento_personal as string,cargo_es:''};
-          const prev=asistByDoc.get(dk(p.documento_personal));
+          const prev=filaDe(dk(p.documento_personal),a.id as string);
           return{
             personal_id:p.personal_id as string, documento_personal:p.documento_personal as string,
             nombre:info.nombre, cargo_es:info.cargo_es,
@@ -2727,8 +2758,7 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial='',bloquea
           // exactamente con la de este grupo — si no, es la fila de OTRA actividad que también
           // lidera, y aquí debe verse como si no tuviera nada guardado todavía (asistió por
           // defecto, sin reasignación).
-          const delLider=(asistPorDoc.get(dk(liderRow.documento))||[]).filter(r=>r.actividad_id as string===a.id as string);
-          const prevLider=delLider.find(r=>!r.reporte_id)||delLider[0];
+          const prevLider=filaDe(dk(liderRow.documento),a.id as string);
           const personalMatch=catalogs.personal.find(p=>p.documento===liderRow.documento);
           personas.unshift({
             personal_id:personalMatch?.id||'', documento_personal:liderRow.documento,
@@ -2933,16 +2963,16 @@ function AsistenciaModule({user,catalogs,showToast,setView,espInicial='',bloquea
     if(!catalogs) return null;
     const d=await fetchAsistenciaDia(); if(!d) return null;
     const nombres=new Map<string,string>();
-    catalogs.personal.forEach(p=>nombres.set(p.documento,p.nombre));
-    catalogs.lideres.forEach(l=>nombres.set(l.documento,l.nombre));
+    catalogs.personal.forEach(p=>nombres.set(p.documento.trim(),p.nombre.trim()));
+    catalogs.lideres.forEach(l=>nombres.set(l.documento.trim(),l.nombre.trim()));
     const espDeAct=new Map<string,string>();
     d.actsArr.forEach(a=>{ const e=catalogs.especialidades_actividades.find(x=>x.id===a.especialidad_id as string); espDeAct.set(a.id as string,e?.especialidad_es||''); });
     const porDoc=new Map<string,string>();
-    d.asistArr.forEach(a=>{ const pid=a.personal_id as string; if(pid&&d.personalMap[pid]) porDoc.set(a.documento_personal as string,d.personalMap[pid].nombre); });
+    d.asistArr.forEach(a=>{ const pid=a.personal_id as string; if(pid&&d.personalMap[pid]) porDoc.set(String(a.documento_personal).trim(),d.personalMap[pid].nombre); });
     const{data:adic,error:adErr}=await supabase.from('almuerzos_adicionales').select('*').eq('fecha',fecha).lte('created_at',noCacheTs());
     if(adErr) showToast('err',`No se pudo cargar el personal adicional: ${adErr.message}`);
     return consolidarAlmuerzos(fecha,d.asistArr as unknown as FilaAsistAlmuerzo[],catalogs.lugares_almuerzo||[],
-      doc=>porDoc.get(doc)||nombres.get(doc)||doc, f=>espDeAct.get(f.actividad_id||'')||'', (adic||[]) as AlmuerzoAdicional[]);
+      doc=>porDoc.get(doc.trim())||nombres.get(doc.trim())||doc, f=>espDeAct.get(f.actividad_id||'')||'', (adic||[]) as AlmuerzoAdicional[]);
   }
   async function imprimirAlmuerzos(){
     const win=window.open('','_blank');
@@ -3337,8 +3367,24 @@ function ReporteModule({user,catalogs,maquinaria,configActs,showToast,setView,es
         // horas_trabajadas con la jornada de hoy (Asistencia no conoce la jornada todavía).
         (async()=>{
           if(!asistencia.length) return{error:null};
-          const idsPresentes=asistencia.filter(a=>a.asistio&&a.asistencia_real_id).map(a=>a.asistencia_real_id!);
-          const idsAusentes=asistencia.filter(a=>!a.asistio&&a.asistencia_real_id).map(a=>a.asistencia_real_id!);
+          let idsPresentes=asistencia.filter(a=>a.asistio&&a.asistencia_real_id).map(a=>a.asistencia_real_id!);
+          let idsAusentes=asistencia.filter(a=>!a.asistio&&a.asistencia_real_id).map(a=>a.asistencia_real_id!);
+          // Si alguien volvió a guardar la asistencia mientras se llenaba el reporte, las filas
+          // cambiaron: se toman las actuales de la especialidad para no dejar ninguna sin ligar.
+          {
+            const espRow=catalogs?.especialidades_actividades.find(e=>e.id===espId);
+            const espName=(espRow?.especialidad_es||'').trim().toLowerCase();
+            const espIdsArr=espName&&catalogs?catalogs.especialidades_actividades.filter(e=>(e.especialidad_es||'').trim().toLowerCase()===espName).map(e=>e.id):[espId];
+            const{data:actsAhora}=await supabase.from('actividades_programadas').select('id').eq('fecha',fecha).in('especialidad_id',espIdsArr.length?espIdsArr:[espId]).lte('created_at',noCacheTs());
+            const idsAct=(actsAhora||[]).map(x=>x.id as string);
+            if(idsAct.length){
+              const{data:filasAhora,error:fe}=await supabase.from('asistencia_real').select('id,asistio').eq('fecha',fecha).in('actividad_id',idsAct).is('reporte_id',null).lte('created_at',noCacheTs());
+              if(!fe&&(filasAhora||[]).length){
+                idsPresentes=(filasAhora||[]).filter(x=>x.asistio).map(x=>x.id as string);
+                idsAusentes=(filasAhora||[]).filter(x=>!x.asistio).map(x=>x.id as string);
+              }
+            }
+          }
           // Se liga desde la base (vincular_asistencia): así también queda ligada la asistencia que
           // tomó otra persona de la especialidad, y se sabe si alguna fila no se pudo ligar.
           const{data:n,error}=await supabase.rpc('vincular_asistencia',{p_reporte:rid,p_presentes:idsPresentes,p_ausentes:idsAusentes,p_horas:horasReal});
