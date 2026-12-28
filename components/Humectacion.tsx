@@ -14,7 +14,7 @@ import {
   type Posicion, type Tramo, type Via,
 } from '@/lib/humectacion/vias';
 import {
-  agregarPunto, encolar, enviarColaHum, esErrorDeRed, guardarActual, guardarCatalogos, guardarUltimo, leerActual, leerCarros,
+  agregarPunto, encolar, enviarColaHum, esErrorDeRed, guardarActual, guardarCatalogos, guardarUltimo, leerActual, leerCarros, leerCola,
   leerHoy, leerInspectores, leerPuntos, leerUltimo, leerVias, pendientesHum,
   type Carrotanque, type Clima, type Inspector, type Recorrido,
 } from '@/lib/humectacion/cola';
@@ -52,10 +52,10 @@ function segundosRegando(r: Pick<Recorrido, 'inicio' | 'agua_agotada' | 'fin' | 
 async function posicionesDe(carro: string, desde: string, hasta: string): Promise<Posicion[]> {
   const out: Posicion[] = [];
   for (let i = 0; ; i += 1000) {
-    const { data, error } = await supabase.from('hum_posiciones').select('ts,lat,lon,velocidad,precision_m')
+    const { data, error } = await supabase.from('hum_posiciones').select('ts,lat,lon,velocidad,precision_m,fuente')
       .eq('carrotanque_id', carro).gte('ts', desde).lte('ts', hasta).order('ts').range(i, i + 999);
     if (error) throw error;
-    out.push(...(data || []).map(p => ({ ts: p.ts as string, lat: p.lat as number, lon: p.lon as number, velocidad: p.velocidad as number | null, precision: p.precision_m as number | null })));
+    out.push(...(data || []).map(p => ({ ts: p.ts as string, lat: p.lat as number, lon: p.lon as number, velocidad: p.velocidad as number | null, precision: p.precision_m as number | null, fuente: p.fuente as string | null })));
     if (!data || data.length < 1000) break;
   }
   return out;
@@ -64,7 +64,7 @@ async function posicionesDe(carro: string, desde: string, hasta: string): Promis
 function conLocales(carro: string, desde: string, hasta: string, pos: Posicion[]) {
   const a = Date.parse(desde), b = Date.parse(hasta);
   const loc = leerPuntos().filter(p => p.carro === carro && Date.parse(p.ts) >= a && Date.parse(p.ts) <= b)
-    .map(p => ({ ts: p.ts, lat: p.lat, lon: p.lon, velocidad: p.vel ?? null, precision: p.prec ?? null }));
+    .map(p => ({ ts: p.ts, lat: p.lat, lon: p.lon, velocidad: p.vel ?? null, precision: p.prec ?? null, fuente: 'app' }));
   return [...pos, ...loc].sort((x, y) => x.ts.localeCompare(y.ts));
 }
 /** Menos puntos para mapas y exportes (uno cada `seg` segundos). */
@@ -87,6 +87,7 @@ function tramosDe(r: Recorrido, pos: Posicion[], indice: IndiceVias | null): Tra
 // ══════════════════════════════════════════════════════════════════════
 export function HumectacionModule({ user, showToast, inicial }: { user: Profile; showToast: Toast; inicial?: VistaHum }) {
   const registra = puedeRegistrarHum(user);
+  const esCliente = user.rol === 'cliente';
   const[vista, setVista] = useState<VistaHum>(inicial || (registra ? 'operador' : 'vivo'));
   const[insp, setInsp] = useState<Inspector[]>(() => typeof window !== 'undefined' ? leerInspectores() : []);
   const[carros, setCarros] = useState<Carrotanque[]>(() => typeof window !== 'undefined' ? leerCarros() : []);
@@ -105,7 +106,7 @@ export function HumectacionModule({ user, showToast, inicial }: { user: Profile;
     if (!c.error && c.data) setVias((c.data as Via[]).map(v => ({ ...v, longitud_m: +v.longitud_m })));
     guardarCatalogos({ insp: a.data as Inspector[] | undefined, carros: b.data as Carrotanque[] | undefined, vias: c.data as Via[] | undefined });
   }, []);
-  useEffect(() => { const t = setTimeout(() => { void cargar(); }, 0); return () => clearTimeout(t); }, [cargar]);
+  useEffect(() => { if (esCliente) return; const t = setTimeout(() => { void cargar(); }, 0); return () => clearTimeout(t); }, [cargar, esCliente]);
   const indice = useMemo(() => vias.length ? new IndiceVias(vias) : null, [vias]);
 
   const tabs: { k: VistaHum; t: string; show: boolean }[] = [
@@ -114,13 +115,19 @@ export function HumectacionModule({ user, showToast, inicial }: { user: Profile;
     { k: 'recorridos', t: 'Recorridos', show: true },
     { k: 'config', t: 'Configuración', show: puedeConfigurar(user) },
   ];
+  if (esCliente) return (
+    <div className="space-y-4 max-w-6xl mx-auto">
+      <Encabezado titulo="Humectación de vías" sub={`${CODIGO_FORMATO} · Registro de humectación de vías`} />
+      <div className="card p-4 text-sm text-suave">Este registro es de uso interno del equipo del proyecto.</div>
+    </div>
+  );
   return (
     <div className="space-y-4 max-w-6xl mx-auto">
       <Encabezado titulo="Humectación de vías" sub={`${CODIGO_FORMATO} · Registro de humectación de vías`} />
       {faltaBase && <div className="rounded-xl bg-sol-claro border border-[#f2d675] text-sol-osc px-4 py-3 text-sm">El módulo aún no está activado en la base de datos. Pide al administrador que lo active.</div>}
       <div className="flex gap-1 bg-white border border-linea rounded-xl p-1 overflow-x-auto">
         {tabs.filter(t => t.show).map(t => <button key={t.k} onClick={() => setVista(t.k)}
-          className={`flex-1 min-w-[96px] rounded-lg px-3 py-2 text-sm font-semibold ${vista === t.k ? 'bg-marca text-white' : 'text-suave hover:bg-fondo'}`}>{t.t}</button>)}
+          className={`flex-1 shrink-0 whitespace-nowrap rounded-lg px-2.5 py-2 text-[13px] sm:text-sm font-semibold ${vista === t.k ? 'bg-marca text-white' : 'text-suave hover:bg-fondo'}`}>{t.t}</button>)}
       </div>
       {vista === 'operador' && registra && <Operador user={user} insp={insp.filter(i => i.activo !== false)} carros={carros.filter(c => c.activo !== false)} vias={vias} indice={indice} showToast={showToast} />}
       {vista === 'vivo' && <EnVivo carros={carros.filter(c => c.activo !== false)} vias={vias} indice={indice} />}
@@ -171,6 +178,21 @@ function Operador({ user, insp, carros, vias, indice, showToast }: { user: Profi
   }, [user.id]);
   useEffect(() => { const t = setTimeout(() => { void cargarHoy(); }, 0); return () => clearTimeout(t); }, [cargarHoy]);
 
+  // Recorrido que quedó abierto en el servidor (teléfono perdido, sin batería o datos borrados)
+  const[sinTerminar, setSinTerminar] = useState<Recorrido[]>([]);
+  useEffect(() => {
+    if (actual) return;
+    let vivo = true;
+    supabase.from('hum_recorridos').select('*').eq('usuario_id', user.id).neq('estado', 'finalizado')
+      .gte('inicio', new Date(Date.now() - 36 * 3600000).toISOString()).order('inicio', { ascending: false })
+      .then(({ data }) => { if (vivo) setSinTerminar(((data || []) as Recorrido[]).filter(r => !leerCola().some(q => q.id === r.id && q.estado === 'finalizado'))); });
+    return () => { vivo = false; };
+  }, [actual, user.id]);
+  function continuar(r: Recorrido) {
+    try { guardarActual(r); } catch (e) { showToast('err', String((e as Error).message)); return; }
+    setTrack([]); setResumen(null); setActual(r); showToast('ok', 'Recorrido retomado en este teléfono');
+  }
+
   // Estado de Traccar del carrotanque elegido
   const trackRef = useRef<Posicion[]>([]);
   useEffect(() => { trackRef.current = track; }, [track]);
@@ -186,7 +208,7 @@ function Operador({ user, insp, carros, vias, indice, showToast }: { user: Profi
       if (a && a.estado !== 'finalizado' && a.carrotanque_id === carro.id) {
         const t = trackRef.current; const desde = t.length ? t[t.length - 1].ts : a.inicio;
         const nuevos = await posicionesDe(carro.id, desde, new Date(Date.now() + 60000).toISOString()).catch(() => [] as Posicion[]);
-        if (vivo && nuevos.length) setTrack(prev => { const m = new Map<string, Posicion>(); for (const x of [...prev, ...nuevos]) m.set(x.ts.slice(0, 19), x); return [...m.values()].sort((x, y) => x.ts.localeCompare(y.ts)); });
+        if (vivo && nuevos.length) setTrack(prev => { const m = new Map<string, Posicion>(); for (const x of [...prev, ...nuevos]) m.set(x.ts.slice(0, 19) + (x.fuente || ''), x); return [...m.values()].sort((x, y) => x.ts.localeCompare(y.ts)); });
       }
     };
     void ver(); const t = setInterval(() => { void ver(); }, 20000);
@@ -203,7 +225,7 @@ function Operador({ user, insp, carros, vias, indice, showToast }: { user: Profi
       if (a && a.estado !== 'finalizado' && a.carrotanque_id && (p.coords.accuracy ?? 99) <= 60) {
         const pt = { ts: new Date(p.timestamp).toISOString(), lat: p.coords.latitude, lon: p.coords.longitude, vel: p.coords.speed != null ? Math.round(p.coords.speed * 36) / 10 : undefined, rumbo: p.coords.heading ?? undefined, prec: Math.round(p.coords.accuracy) };
         agregarPunto({ ...pt, carro: a.carrotanque_id });
-        setTrack(t => { const u = t[t.length - 1]; return u && Date.parse(pt.ts) - Date.parse(u.ts) < 4000 ? t : [...t, { ts: pt.ts, lat: pt.lat, lon: pt.lon, velocidad: pt.vel ?? null, precision: pt.prec }]; });
+        setTrack(t => { const u = t[t.length - 1]; return u && Date.parse(pt.ts) - Date.parse(u.ts) < 4000 ? t : [...t, { ts: pt.ts, lat: pt.lat, lon: pt.lon, velocidad: pt.vel ?? null, precision: pt.prec, fuente: 'app' }]; });
       }
     }, e => setErrGPS(e.code === 1 ? 'El teléfono no da permiso de ubicación a la app.' : 'Buscando señal de GPS…'),
     { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
@@ -221,7 +243,7 @@ function Operador({ user, insp, carros, vias, indice, showToast }: { user: Profi
     let vivo = true;
     posicionesDe(actual.carrotanque_id, actual.inicio, new Date(Date.now() + 60000).toISOString())
       .catch(() => [] as Posicion[])
-      .then(p => { if (vivo) setTrack(t => { const m = new Map<string, Posicion>(); for (const x of [...conLocales(actual.carrotanque_id!, actual.inicio, new Date(Date.now() + 60000).toISOString(), p), ...t]) m.set(x.ts.slice(0, 19), x); return [...m.values()].sort((a, b) => a.ts.localeCompare(b.ts)); }); });
+      .then(p => { if (vivo) setTrack(t => { const m = new Map<string, Posicion>(); for (const x of [...conLocales(actual.carrotanque_id!, actual.inicio, new Date(Date.now() + 60000).toISOString(), p), ...t]) m.set(x.ts.slice(0, 19) + (x.fuente || ''), x); return [...m.values()].sort((a, b) => a.ts.localeCompare(b.ts)); }); });
     return () => { vivo = false; };
   }, [actual?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -238,6 +260,9 @@ function Operador({ user, insp, carros, vias, indice, showToast }: { user: Profi
     if (!carro) { showToast('err', 'Elige el carrotanque'); return; }
     if (!clima) { showToast('err', 'Elige la condición climática'); return; }
     setOcupado(true);
+    const { data: otros } = await supabase.from('hum_recorridos').select('inspector,inicio').eq('carrotanque_id', carro.id).neq('estado', 'finalizado')
+      .gte('inicio', new Date(Date.now() - 18 * 3600000).toISOString()).limit(1);
+    if (otros?.length && !window.confirm(`${carro.placa} ya tiene un recorrido abierto (${otros[0].inspector}, desde ${hora12(otros[0].inicio as string)}). Si es un error, ciérralo primero en Recorridos. ¿Iniciar otro de todas formas?`)) { setOcupado(false); return; }
     const p = await obtenerPosicion(posRef.current);
     const r: Recorrido = {
       id: uuid(), fecha: hoyISO(), inspector, carrotanque_id: carro.id, placa: carro.placa, capacidad_m3: +carro.capacidad_m3, clima,
@@ -351,6 +376,10 @@ function Operador({ user, insp, carros, vias, indice, showToast }: { user: Profi
           {CLIMAS.map(c => <button key={c.v} onClick={() => setClima(c.v)} className={`rounded-xl border py-2.5 text-sm font-semibold ${clima === c.v ? 'bg-marca text-white border-marca' : 'border-linea bg-white'}`}>{c.e} {c.v}</button>)}
         </div>
       </div>
+      {sinTerminar.map(r => <div key={r.id} className="rounded-xl bg-sol-claro border border-[#f2d675] text-sol-osc p-3 text-sm space-y-2">
+        <div>Tienes un recorrido sin terminar: <b>{r.placa}</b> · desde {hora12(r.inicio)} ({fechaDMY(r.fecha)}).</div>
+        <button className="btn-primary w-full" onClick={() => continuar(r)}>Continuar ese recorrido en este teléfono</button>
+      </div>)}
       <p className="text-xs text-suave px-1">El recorrido empieza siempre con el tanque lleno. {errGPS && <b className="text-alerta">{errGPS}</b>}</p>
       <button disabled={ocupado} className="w-full rounded-2xl py-4 text-lg font-extrabold text-white bg-verde disabled:opacity-60" onClick={() => { void iniciar(); }}>▶ Iniciar recorrido</button>
       {hoy.length > 0 && <div className="card p-4">
@@ -647,6 +676,31 @@ function Recorridos({ user, carros, insp, vias, indice, showToast }: { user: Pro
   const lineasSel: Linea[] = elegido && posSel.length > 1 ? [{ id: elegido.id, color: '#22c55e', puntos: adelgazar(posSel, 5).map(p => [p.lat, p.lon]) }] : [];
   const marcSel: Marcador[] = elegido ? elegido.tramos.filter(t => t.inicio).map((t, i) => ({ id: `${i}`, lat: t.inicio!.lat, lon: t.inicio!.lon, color: t.color, texto: t.nombre })) : [];
 
+  /** Cerrar un recorrido que quedó abierto (el operador no lo finalizó). */
+  async function cerrar(r: Recorrido) {
+    const ultima = posSel.length ? posSel[posSel.length - 1].ts : null;
+    const sugerida = horaHM(r.agua_agotada || ultima || new Date().toISOString());
+    const h = window.prompt(`¿A qué hora terminó el recorrido de ${r.placa} del ${fechaDMY(r.fecha)}? (HH:MM, 24 horas)`, sugerida);
+    if (!h) return;
+    const m = /^(\d{1,2})[:.](\d{2})$/.exec(h.trim());
+    const [y, mo, d] = r.fecha.split('-').map(Number);
+    const fin = m ? new Date(y, mo - 1, d, +m[1], +m[2]) : null;
+    if (!fin || +m![1] > 23 || +m![2] > 59 || fin.getTime() <= Date.parse(r.inicio) || fin.getTime() > Date.now() + 60000) { showToast('err', 'Hora no válida: debe ser después del inicio y no en el futuro'); return; }
+    let agua = +r.capacidad_m3;
+    if (!r.agua_agotada) {
+      const a = window.prompt(`¿Cuánta agua se usó? (m³, tanque de ${r.capacidad_m3})`, String(r.capacidad_m3));
+      if (a === null) return;
+      agua = Number(a.replace(',', '.'));
+      if (!Number.isFinite(agua) || agua < 0 || agua > +r.capacidad_m3 * 1.05) { showToast('err', 'Cantidad de agua no válida'); return; }
+    }
+    const finIso = fin.toISOString();
+    const pausas = (r.pausas || []).map(x => x.hasta ? x : { ...x, hasta: finIso });
+    const obs = [r.observacion, 'Cerrado desde Recorridos'].filter(Boolean).join(' · ');
+    const { error } = await supabase.from('hum_recorridos').update({ estado: 'finalizado', fin: finIso, pausas, agua_total_m3: agua, observacion: obs, tramos: null }).eq('id', r.id);
+    if (error) { showToast('err', esErrorDeRed(error) ? 'Sin señal: inténtalo de nuevo con conexión' : error.message); return; }
+    showToast('ok', 'Recorrido cerrado'); void cargar();
+  }
+
   async function tracks() {
     const out: { rec: Recorrido; puntos: Posicion[] }[] = [];
     for (const r of filtrados) {
@@ -663,7 +717,9 @@ function Recorridos({ user, carros, insp, vias, indice, showToast }: { user: Pro
       const nombre = `Humectacion_${desde}_a_${hasta}`;
       if (tipo === 'excel') {
         try { localStorage.setItem('pds360:hum:responsable', responsable); } catch {}
-        const filas = filasRegistro(filtrados).filter(f => !fVia || f.via === fVia);
+        const cerrados = filtrados.filter(r => r.estado === 'finalizado');
+        if (!cerrados.length) { showToast('info', 'Solo hay recorridos en curso: el formato se llena con los finalizados'); setExportando(''); return; }
+        const filas = filasRegistro(cerrados).filter(f => !fVia || f.via === fVia);
         await descargarExcel(await excelHumectacion(filas, PROYECTO_NOMBRE, responsable, textoMes(desde, hasta)), `${CODIGO_FORMATO}_${nombre}.xlsx`);
       } else {
         const t = await tracks();
@@ -720,6 +776,8 @@ function Recorridos({ user, carros, insp, vias, indice, showToast }: { user: Pro
               {elegido.agua_agotada && <div className="text-xs text-suave">Se acabó el agua {hora12(elegido.agua_agotada)}{elegido.agua_lat != null ? ` · ${textoCTM(aCTM12(elegido.agua_lat, elegido.agua_lon!))}` : ''}</div>}
               {elegido.fin && <div className="text-xs text-suave">Fin {hora12(elegido.fin)}{elegido.fin_lat != null ? ` · ${textoCTM(aCTM12(elegido.fin_lat, elegido.fin_lon!))}` : ''}</div>}
               {elegido.observacion && <div className="text-xs">Observación: {elegido.observacion}</div>}
+              {elegido.estado !== 'finalizado' && (elegido.usuario_id === user.id || puedeConfigurar(user)) &&
+                <button className="btn-secondary w-full mt-2" onClick={() => { void cerrar(elegido); }}>Cerrar este recorrido (quedó abierto)</button>}
             </div>
             <ListaTramos tramos={elegido.tramos} total={elegido.agua_total_m3} />
           </> : porVia.length > 0 && <div className="card p-3">

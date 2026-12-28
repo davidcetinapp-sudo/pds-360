@@ -115,6 +115,11 @@ begin
   end loop;
 end $$;
 
+-- Carrotanques: guardan la última ubicación y el código de Traccar → solo el equipo (no el cliente).
+drop policy if exists hum_carrotanques_select on public.hum_carrotanques;
+create policy hum_carrotanques_select on public.hum_carrotanques for select to authenticated
+  using (get_my_role() in ('admin','lider','tecnico','gerencia','visualizador'));
+
 -- Ubicaciones y recorridos: los ve todo el equipo menos el cliente.
 drop policy if exists hum_pos_select on public.hum_posiciones;
 create policy hum_pos_select on public.hum_posiciones for select to authenticated
@@ -125,11 +130,11 @@ create policy hum_rec_select on public.hum_recorridos for select to authenticate
   using (get_my_role() in ('admin','lider','tecnico','gerencia','visualizador'));
 drop policy if exists hum_rec_insert on public.hum_recorridos;
 create policy hum_rec_insert on public.hum_recorridos for insert to authenticated
-  with check (get_my_role() in ('admin','lider','tecnico'));
+  with check (get_my_role() in ('admin','lider') or (get_my_role() = 'tecnico' and usuario_id = auth.uid()));
 drop policy if exists hum_rec_update on public.hum_recorridos;
 create policy hum_rec_update on public.hum_recorridos for update to authenticated
   using (usuario_id = auth.uid() or get_my_role() in ('admin','lider'))
-  with check (get_my_role() in ('admin','lider','tecnico'));
+  with check (get_my_role() in ('admin','lider') or (get_my_role() = 'tecnico' and usuario_id = auth.uid()));
 drop policy if exists hum_rec_delete on public.hum_recorridos;
 create policy hum_rec_delete on public.hum_recorridos for delete to authenticated
   using (get_my_role() in ('admin','lider'));
@@ -157,7 +162,8 @@ begin
   create temp table if not exists _hum_p (ts timestamptz, lat float8, lon float8, vel real, rumbo real, prec real, bat real) on commit drop;
   delete from _hum_p;
   insert into _hum_p select * from public.hum_puntos_validos(p_puntos) v
-   where v.ts between now() - interval '30 days' and now() + interval '10 minutes';
+   where v.ts between now() - interval '30 days' and now() + interval '10 minutes'
+   limit 1000;                                        -- tope por envío
 
   insert into public.hum_posiciones (carrotanque_id, ts, lat, lon, velocidad, rumbo, precision_m, bateria, fuente)
   select distinct on (ts) p_carro, ts, lat, lon, vel, rumbo, prec, bat, p_fuente from _hum_p order by ts

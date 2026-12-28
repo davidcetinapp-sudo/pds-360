@@ -82,25 +82,32 @@ export function enviarColaHum(): Promise<Res> {
     if (pts.length) {
       const porCarro = new Map<string, PuntoApp[]>();
       for (const p of pts) { if (!porCarro.has(p.carro)) porCarro.set(p.carro, []); porCarro.get(p.carro)!.push(p); }
-      const enviadosTs = new Set<string>();
+      const enviadosTs = new Set<string>(); let sinRed = false;
       for (const [carro, l] of porCarro) {
         for (let i = 0; i < l.length; i += 300) {
           const lote = l.slice(i, i + 300);
           const { error: e } = await supabase.rpc('hum_recibir_app', { p_carrotanque: carro, p_puntos: lote.map(({ carro: _c, ...x }) => { void _c; return x; }) });
-          if (e) { if (!esErrorDeRed(e)) error = e.message; break; }
+          if (e) {
+            if (esErrorDeRed(e)) { sinRed = true; break; }
+            // carrotanque borrado o sin permiso: esos puntos nunca entrarán; se descartan para no trancar el resto
+            if (e.code === '23503' || /permiso/i.test(e.message)) l.forEach(p => enviadosTs.add(p.carro + p.ts));
+            else error = e.message;
+            break;
+          }
           lote.forEach(p => enviadosTs.add(p.carro + p.ts));
         }
-        if (error) break;
+        if (sinRed) break;
       }
       try { escribir(K.puntos, leerPuntos().filter(p => !enviadosTs.has(p.carro + p.ts))); } catch {}
+      if (sinRed) return { enviados: 0, pendientes: pendientesHum(uid) };
     }
-    // 2) recorridos (el estado más reciente de cada uno)
-    if (!error) for (const r of leerCola()) {
+    // 2) recorridos (el estado más reciente de cada uno). Un error en las ubicaciones no los detiene.
+    for (const r of leerCola()) {
       if (r.usuario_id && r.usuario_id !== uid) continue;
       const { error: e } = await supabase.from('hum_recorridos').upsert(fila(r), { onConflict: 'id' });
       if (!e) { escribir(K.cola, leerCola().filter(x => !(x.id === r.id && x.updated_at === r.updated_at))); enviados++; continue; }
       if (esErrorDeRed(e)) break;
-      error = e.message; break;
+      error = e.message;   // se sigue con los demás: uno con problema no tranca la cola
     }
     return { enviados, pendientes: pendientesHum(uid), error };
   })().catch(e => ({ enviados: 0, pendientes: pendientesHum(), error: esErrorDeRed(e) ? undefined : String((e as Error)?.message || e) }))

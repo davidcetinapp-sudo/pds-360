@@ -177,7 +177,7 @@ export class IndiceVias {
 }
 
 // ── Recorridos ─────────────────────────────────────────────────────────────
-export interface Posicion { ts: string; lat: number; lon: number; velocidad?: number | null; precision?: number | null }
+export interface Posicion { ts: string; lat: number; lon: number; velocidad?: number | null; precision?: number | null; fuente?: string | null }
 export interface Pausa { desde: string; hasta?: string | null }
 export interface Tramo {
   via_id: string | null;
@@ -221,10 +221,19 @@ export function calcularTramos(r: DatosRecorrido, posiciones: Posicion[], indice
   const t0 = Date.parse(r.inicio);
   const t1 = r.agua_agotada ? Date.parse(r.agua_agotada) : r.fin ? Date.parse(r.fin) : ahora;
   const pausas = r.pausas || [];
-  const pts = posiciones
-    .map(p => ({ t: Date.parse(p.ts), lat: p.lat, lon: p.lon, c: aCTM12(p.lat, p.lon), prec: p.precision ?? null }))
+  const enVentana = posiciones
+    .map(p => ({ t: Date.parse(p.ts), lat: p.lat, lon: p.lon, c: aCTM12(p.lat, p.lon), prec: p.precision ?? null, f: p.fuente ?? null }))
     .filter(p => p.t >= t0 && p.t <= t1 && !enPausa(p.t, pausas, t1) && (p.prec === null || p.prec <= 60))
     .sort((a, b) => a.t - b.t);
+  // Traccar manda lo principal; lo de la app solo rellena los huecos (> 20 s sin Traccar), para no mezclar dos GPS.
+  const tTraccar = enVentana.filter(p => p.f === 'traccar').map(p => p.t);
+  const pts = !tTraccar.length ? enVentana : enVentana.filter(p => {
+    if (p.f !== 'app') return true;
+    let lo = 0, hi = tTraccar.length - 1;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (tTraccar[m] < p.t) lo = m + 1; else hi = m; }
+    const cerca = Math.min(Math.abs(tTraccar[lo] - p.t), lo > 0 ? Math.abs(tTraccar[lo - 1] - p.t) : Infinity);
+    return cerca > 20000;
+  });
   if (!pts.length) return [];
   // 1) a qué vía pertenece cada punto (con un poco de memoria: si sigue cerca de la anterior, se queda en ella)
   const asign: (number | null)[] = [];
@@ -247,50 +256,78 @@ export function calcularTramos(r: DatosRecorrido, posiciones: Posicion[], indice
     let s = 0; for (let t = a; t < b; t += 1000) if (!enPausa(t, pausas, t1)) s += Math.min(1000, b - t);
     return s / 1000;
   });
-  // 4) tramos consecutivos
-  const tramos: (Tramo & { _v: number | null; _vistos: [number, number][]; _hum: number })[] = [];
+  // 4) tramos consecutivos (cada uno con sus corridas de puntos sobre la misma vía)
+  type Crudo = { v: number | null; corridas: number[][]; segundos: number; i0: number; i1: number };
+  const crudos: Crudo[] = [];
   for (let i = 0; i < pts.length; i++) {
-    const v = asign[i]; let tr = tramos[tramos.length - 1];
-    if (!tr || tr._v !== v) {
-      const via = v === null ? null : indice.vias[v];
-      tr = {
-        _v: v, _vistos: [], _hum: 0, via_id: via?.id ?? null, nombre: via?.nombre ?? 'Fuera de las vías del plano', color: via?.color ?? COLOR_FUERA,
-        entrada: new Date(i === 0 ? t0 : pts[i].t).toISOString(), salida: '', segundos: 0,
-        inicio: { ...pts[i].c, lat: pts[i].lat, lon: pts[i].lon }, fin: null,
-        metros_recorridos: 0, metros_humectados: 0, pasadas: 0, agua_m3: 0,
-      };
-      tramos.push(tr);
-    }
-    tr.segundos += dur[i];
-    tr.fin = { ...pts[i].c, lat: pts[i].lat, lon: pts[i].lon };
-    tr.salida = new Date(i === pts.length - 1 ? t1 : pts[i].t).toISOString();
-    if (i > 0 && asign[i - 1] === v) tr.metros_recorridos += Math.hypot(pts[i].c.e - pts[i - 1].c.e, pts[i].c.n - pts[i - 1].c.n);
-    // metros humectados: solo cuenta el avance sobre terreno nuevo (a más de 12 m de lo ya pasado en este tramo)
-    if (i > 0 && asign[i - 1] === v) {
-      const nuevo = !tr._vistos.some(q => Math.hypot(q[0] - pts[i].c.e, q[1] - pts[i].c.n) < 12);
-      if (nuevo) tr._hum += Math.hypot(pts[i].c.e - pts[i - 1].c.e, pts[i].c.n - pts[i - 1].c.n);
-    }
-    tr._vistos.push([pts[i].c.e, pts[i].c.n]);
+    const v = asign[i]; const ult = crudos[crudos.length - 1];
+    if (ult && ult.v === v) { ult.corridas[ult.corridas.length - 1].push(i); ult.segundos += dur[i]; ult.i1 = i; }
+    else crudos.push({ v, corridas: [[i]], segundos: dur[i], i0: i, i1: i });
   }
-  // tramos muy cortos (< 20 s) se suman al anterior para no llenar el registro de ruido
-  const limpio: typeof tramos = [];
-  for (const t of tramos) {
+  // tramos muy cortos (< 20 s) se suman al anterior para no llenar el registro de ruido; iguales seguidos se unen
+  const limpio: Crudo[] = [];
+  for (const t of crudos) {
     const prev = limpio[limpio.length - 1];
-    if (prev && t.segundos < 20 && limpio.length) { prev.segundos += t.segundos; prev.salida = t.salida; prev.fin = t.fin; continue; }
-    if (prev && prev._v === t._v) { prev.segundos += t.segundos; prev.salida = t.salida; prev.fin = t.fin; prev.metros_recorridos += t.metros_recorridos; prev._hum += t._hum; prev._vistos.push(...t._vistos); continue; }
+    if (prev && t.segundos < 20) { prev.segundos += t.segundos; prev.i1 = t.i1; continue; }
+    if (prev && prev.v === t.v) { prev.segundos += t.segundos; prev.i1 = t.i1; prev.corridas.push(...t.corridas); continue; }
     limpio.push(t);
   }
   const total = limpio.reduce((s, t) => s + t.segundos, 0) || 1;
-  return limpio.map(({ _v, _vistos, _hum, ...t }) => {
-    void _vistos;
-    const humect = Math.min(_hum, t.metros_recorridos);
-    const pasadas = _v === null || humect < 1 ? 1 : Math.max(1, Math.round(t.metros_recorridos / humect));
+  const punto = (i: number) => ({ ...pts[i].c, lat: pts[i].lat, lon: pts[i].lon });
+  return limpio.map(t => {
+    const via = t.v === null ? null : indice.vias[t.v];
+    const { recorridos, humectados } = medirCobertura(t.corridas.map(c => c.map(i => [pts[i].c.e, pts[i].c.n] as [number, number])));
+    const humect = Math.min(humectados, recorridos);
+    const pasadas = t.v === null || humect < 1 ? 1 : Math.max(1, Math.round(recorridos / humect));
     return {
-      ...t, segundos: Math.round(t.segundos),
-      metros_recorridos: Math.round(t.metros_recorridos), metros_humectados: Math.round(humect), pasadas,
+      via_id: via?.id ?? null, nombre: via?.nombre ?? 'Fuera de las vías del plano', color: via?.color ?? COLOR_FUERA,
+      entrada: new Date(t.i0 === 0 ? t0 : pts[t.i0].t).toISOString(),
+      salida: new Date(t.i1 === pts.length - 1 ? t1 : pts[t.i1].t).toISOString(),
+      segundos: Math.round(t.segundos), inicio: punto(t.i0), fin: punto(t.i1),
+      metros_recorridos: Math.round(recorridos), metros_humectados: Math.round(humect), pasadas,
       agua_m3: Math.round(r.agua_total_m3 * t.segundos / total * 100) / 100,
     };
   });
+}
+
+/**
+ * Metros recorridos y metros de terreno cubiertos (sin repetir) de unas corridas de puntos (CTM12).
+ * 1) Se quitan los saltos menores de 8 m (temblor del GPS o puntos muy seguidos).
+ * 2) El camino se muestrea cada 2 m; un tramo cuenta como nuevo si no pasa a menos de 10 m de lo ya
+ *    recorrido antes, sin contar los últimos 25 m del propio camino (así el avance normal no se confunde
+ *    con volver sobre lo regado, venga un punto cada 1 s o cada 10 s).
+ */
+export function medirCobertura(corridas: [number, number][][]): { recorridos: number; humectados: number } {
+  const R = 10, LAG = 25, PASO = 2, T = 10;
+  const celdas = new Map<string, [number, number][]>();
+  const cerca = (p: [number, number]) => {
+    const cx = Math.floor(p[0] / T), cy = Math.floor(p[1] / T);
+    for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++)
+      for (const q of celdas.get(`${x},${y}`) || []) if (Math.hypot(q[0] - p[0], q[1] - p[1]) < R) return true;
+    return false;
+  };
+  const fijar = (p: [number, number]) => { const k = `${Math.floor(p[0] / T)},${Math.floor(p[1] / T)}`; if (!celdas.has(k)) celdas.set(k, []); celdas.get(k)!.push(p); };
+  let recorridos = 0, nuevos = 0;
+  for (const c of corridas) {
+    const fl: [number, number][] = [];
+    for (const p of c) if (!fl.length || dist(fl[fl.length - 1], p) >= 8) fl.push(p);
+    if (c.length > 1 && fl.length && dist(fl[fl.length - 1], c[c.length - 1]) >= 3) fl.push(c[c.length - 1]);
+    const espera: { p: [number, number]; s: number }[] = []; let s = 0;
+    for (let k = 1; k < fl.length; k++) {
+      const d = dist(fl[k - 1], fl[k]); if (d > 500) continue;   // salto imposible: no se cuenta
+      recorridos += d;
+      for (let u = PASO / 2; u < d; u += PASO) {
+        const p: [number, number] = [fl[k - 1][0] + (fl[k][0] - fl[k - 1][0]) * u / d, fl[k - 1][1] + (fl[k][1] - fl[k - 1][1]) * u / d];
+        const sp = s + u;
+        while (espera.length && espera[0].s <= sp - LAG) fijar(espera.shift()!.p);
+        if (!cerca(p)) nuevos++;
+        espera.push({ p, s: sp });
+      }
+      s += d;
+    }
+    for (const e of espera) fijar(e.p);
+  }
+  return { recorridos, humectados: nuevos * PASO };
 }
 
 /** Si no hubo ninguna ubicación: un solo tramo con las coordenadas de los botones. */
