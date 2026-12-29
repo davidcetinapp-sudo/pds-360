@@ -49,10 +49,14 @@ function recordarHoy(r: Recorrido) { try { escribir(K.hoy, [r, ...leer<Recorrido
 export const leerCola = () => leer<Recorrido[]>(K.cola, []);
 export function encolar(r: Recorrido) { escribir(K.cola, [...leerCola().filter(x => x.id !== r.id), r]); recordarHoy(r); }
 export const leerPuntos = () => leer<PuntoApp[]>(K.puntos, []);
-export function agregarPunto(p: PuntoApp) {
-  const l = leerPuntos(); const ult = l[l.length - 1];
-  if (ult && Date.parse(p.ts) - Date.parse(ult.ts) < 4000) return;   // uno cada 4 s basta
+let ultimoPuntoTs = 0;
+/** Guarda una ubicación de la app (una cada 4 s basta). Devuelve si la guardó. */
+export function agregarPunto(p: PuntoApp): boolean {
+  const l = leerPuntos(); const ult = l[l.length - 1]; const t = Date.parse(p.ts);
+  if ((ult && t - Date.parse(ult.ts) < 4000) || t - ultimoPuntoTs < 4000) return false;
+  ultimoPuntoTs = t;
   l.push(p); try { escribir(K.puntos, l.slice(-5000)); } catch {}
+  return true;
 }
 export function pendientesHum(uid?: string | null) {
   return leerCola().filter(r => !uid || !r.usuario_id || r.usuario_id === uid).length + (leerPuntos().length ? 1 : 0);

@@ -118,23 +118,23 @@ end $$;
 -- Carrotanques: guardan la última ubicación y el código de Traccar → solo el equipo (no el cliente).
 drop policy if exists hum_carrotanques_select on public.hum_carrotanques;
 create policy hum_carrotanques_select on public.hum_carrotanques for select to authenticated
-  using (get_my_role() in ('admin','lider','tecnico','gerencia','visualizador'));
+  using (get_my_role() in ('admin','lider','tecnico','gerencia','visualizador','registrador'));
 
 -- Ubicaciones y recorridos: los ve todo el equipo menos el cliente.
 drop policy if exists hum_pos_select on public.hum_posiciones;
 create policy hum_pos_select on public.hum_posiciones for select to authenticated
-  using (get_my_role() in ('admin','lider','tecnico','gerencia','visualizador'));
+  using (get_my_role() in ('admin','lider','tecnico','gerencia','visualizador','registrador'));
 
 drop policy if exists hum_rec_select on public.hum_recorridos;
 create policy hum_rec_select on public.hum_recorridos for select to authenticated
-  using (get_my_role() in ('admin','lider','tecnico','gerencia','visualizador'));
+  using (get_my_role() in ('admin','lider','tecnico','gerencia','visualizador','registrador'));
 drop policy if exists hum_rec_insert on public.hum_recorridos;
 create policy hum_rec_insert on public.hum_recorridos for insert to authenticated
-  with check (get_my_role() in ('admin','lider') or (get_my_role() = 'tecnico' and usuario_id = auth.uid()));
+  with check (get_my_role() in ('admin','lider') or (get_my_role() in ('tecnico','registrador') and usuario_id = auth.uid()));
 drop policy if exists hum_rec_update on public.hum_recorridos;
 create policy hum_rec_update on public.hum_recorridos for update to authenticated
   using (usuario_id = auth.uid() or get_my_role() in ('admin','lider'))
-  with check (get_my_role() in ('admin','lider') or (get_my_role() = 'tecnico' and usuario_id = auth.uid()));
+  with check (get_my_role() in ('admin','lider') or (get_my_role() in ('tecnico','registrador') and usuario_id = auth.uid()));
 drop policy if exists hum_rec_delete on public.hum_recorridos;
 create policy hum_rec_delete on public.hum_recorridos for delete to authenticated
   using (get_my_role() in ('admin','lider'));
@@ -195,7 +195,7 @@ grant execute on function public.hum_recibir_traccar(text, jsonb) to anon, authe
 create or replace function public.hum_recibir_app(p_carrotanque uuid, p_puntos jsonb)
 returns integer language plpgsql security definer set search_path = public as $$
 begin
-  if get_my_role() not in ('admin','lider','tecnico') then raise exception 'Sin permiso para enviar ubicaciones'; end if;
+  if get_my_role() not in ('admin','lider','tecnico','registrador') then raise exception 'Sin permiso para enviar ubicaciones'; end if;
   return public.hum_guardar_puntos(p_carrotanque, p_puntos, 'app');
 end $$;
 revoke all on function public.hum_recibir_app(uuid, jsonb) from public, anon;

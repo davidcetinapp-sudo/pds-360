@@ -17,7 +17,7 @@ function adminClient() {
   );
 }
 
-const ROLES = ['admin', 'lider', 'tecnico', 'gerencia', 'cliente', 'visualizador'];
+const ROLES = ['admin', 'lider', 'tecnico', 'gerencia', 'cliente', 'visualizador', 'registrador'];
 
 /** Devuelve el id del admin que llama, o una respuesta de error si no está autorizado. */
 async function exigirAdmin(req: NextRequest): Promise<{ id: string; superadmin: boolean } | NextResponse> {

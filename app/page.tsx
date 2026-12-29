@@ -880,6 +880,10 @@ export default function App() {
     if(u.rol==='visualizador'&&!['dashboard','home','especialidad'].includes(v)){
       showToast('info','Tu rol solo permite ver el Dashboard');return;
     }
+    // Registrador: solo inspecciones (formatos) y registros de las especialidades
+    if(u.rol==='registrador'&&!VISTAS_REGISTRADOR.includes(v)){
+      showToast('info','Tu rol solo permite los módulos de Inspecciones y Registros');return;
+    }
     setView(v);
   }
 
@@ -966,7 +970,7 @@ function tabsPara(user:Profile):TabDef[]{
     {key:'usuarios',   label:'Usuarios',     icono:'usuario',    grupo:'admin',        show:r==='admin', ayuda:'Crear usuarios, roles y accesos'},
   ];
 }
-const ROL_TEXTO:Record<string,string>={admin:'Administrador',lider:'Líder',tecnico:'Técnico',gerencia:'Gerencia',cliente:'Cliente',visualizador:'Visualizador'};
+const ROL_TEXTO:Record<string,string>={admin:'Administrador',lider:'Líder',tecnico:'Técnico',gerencia:'Gerencia',cliente:'Cliente',visualizador:'Visualizador',registrador:'Registrador'};
 function iniciales(nombre:string){ return (nombre||'?').split(/\s+/).filter(Boolean).slice(0,2).map(x=>x[0]).join('').toUpperCase(); }
 
 function Header({user,onLogout,setView,currentView,notifs,onReadNotifs}:{
@@ -1273,6 +1277,7 @@ function RutaActual({view,espActiva,catalogs,setView}:{view:AppView;espActiva:st
 // ── DIRECCIÓN Y CONFIGURACIÓN ─────────────────────────────────────
 // "Todas las especialidades": valor especial de espActiva para las vistas del proyecto completo.
 const TODAS='__todas';
+const VISTAS_REGISTRADOR:AppView[]=['home','especialidad','insp','kit','registros','zodme','humectacion'];
 function verDireccion(user:Profile){ return ['admin','lider','gerencia'].includes(user.rol); }
 
 function MenuFunciones({titulo,subtitulo,icono,oscuro,items,setView,children}:{
@@ -6220,7 +6225,7 @@ function UsuariosModule({showToast,yo}:{showToast:(k:'ok'|'err'|'info',m:string)
     finally{ setBusy(false); }
   }
 
-  const ROLES=['admin','lider','tecnico','gerencia','cliente','visualizador'];
+  const ROLES=['admin','lider','tecnico','gerencia','cliente','visualizador','registrador'];
 
   return(
     <div className="card p-4 space-y-4">
