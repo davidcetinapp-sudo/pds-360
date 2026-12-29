@@ -63,8 +63,9 @@ function desdeJSON(j: Record<string, unknown>): { id: string; puntos: Punto[] } 
 async function recibir(req: Request) {
   const url = new URL(req.url);
   let datos = desdeParametros(url.searchParams);
+  let texto = '';
   if (req.method === 'POST') {
-    const texto = await req.text().catch(() => '');
+    texto = await req.text().catch(() => '');
     if (texto.trim().startsWith('{') || texto.trim().startsWith('[')) {
       try {
         const j = JSON.parse(texto);
@@ -77,12 +78,13 @@ async function recibir(req: Request) {
     }
   }
   if (!datos.id) return new Response('Falta el identificador del dispositivo', { status: 400 });
-  if (!datos.puntos.length) return new Response('OK', { status: 200 });   // latido sin ubicación
 
   const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
-  const { data, error } = await supabase.rpc('hum_recibir_traccar', { p_codigo: datos.id.slice(0, 64), p_puntos: datos.puntos.slice(0, 500) });
+  // Muestra de lo que llegó (sin el identificador), para diagnosticar desde Configuración
+  const muestra = `${req.method} ${url.search.slice(0, 160)} ${texto.slice(0, 200)}`.trim();
+  const { data, error } = await supabase.rpc('hum_recibir_traccar', { p_codigo: datos.id.slice(0, 64), p_puntos: datos.puntos.slice(0, 500), p_muestra: muestra });
   if (error) return new Response('Error al guardar', { status: 500 });
   if (data === -1) return new Response('Dispositivo no registrado en PDS 360', { status: 404 });
   return new Response('OK', { status: 200, headers: { 'Cache-Control': 'no-store' } });
