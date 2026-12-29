@@ -37,7 +37,7 @@ const hace = (ts: string | null | undefined, ahora = Date.now()) => {
   if (s < 86400) return `hace ${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`; return `el ${new Date(ts).toLocaleDateString('es-CO')}`;
 };
 
-export const puedeRegistrarHum = (u: Profile) => ['admin', 'lider', 'tecnico'].includes(u.rol);
+export const puedeRegistrarHum = (u: Profile) => ['admin', 'lider', 'tecnico', 'registrador'].includes(u.rol);
 const puedeConfigurar = (u: Profile) => ['admin', 'lider'].includes(u.rol);
 
 /** Segundos regando de un recorrido (de Iniciar a Se acabó el agua o Finalizar, sin pausas). */

@@ -35,12 +35,12 @@ const finDeMes=(mes:string)=>{ const[y,m]=mes.split('-').map(Number); const d=ne
 // Ver nota de noCacheTs en app/page.tsx: un filtro que cambia en cada consulta evita respuestas viejas del proxy.
 const noCacheTs=()=>new Date(Date.now()+86400000).toISOString();
 const uuid=()=>(typeof crypto!=='undefined'&&'randomUUID' in crypto)?crypto.randomUUID():'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,c=>{const r=Math.random()*16|0;return (c==='x'?r:(r&3|8)).toString(16);});
-const puedeInspeccionar=(u:Profile)=>['admin','lider','tecnico'].includes(u.rol);
-const puedeFirmarRevision=(u:Profile)=>['admin','lider','gerencia'].includes(u.rol);
+const puedeInspeccionar=(u:Profile)=>['admin','lider','tecnico','registrador'].includes(u.rol);
+const puedeFirmarRevision=(u:Profile)=>['admin','lider','gerencia','registrador'].includes(u.rol);
 /** Editar o eliminar una inspección: quien la hizo, o líder / administrador. */
 const puedeModificar=(u:Profile,i:Inspeccion)=>(!!i.usuario_id&&i.usuario_id===u.id)||['admin','lider'].includes(u.rol);
 /** Eliminar un kit sin inspecciones: quien lo registró, o líder / administrador. */
-const puedeEliminarKit=(u:Profile,k:Kit)=>['admin','lider'].includes(u.rol)||(u.rol==='tecnico'&&k.creado_por===u.id);
+const puedeEliminarKit=(u:Profile,k:Kit)=>['admin','lider'].includes(u.rol)||(['tecnico','registrador'].includes(u.rol)&&k.creado_por===u.id);
 const frecuenciaTexto=(k:Kit)=>k.frecuencia_mes>1?`Prioritario · ${k.frecuencia_mes} al mes`:'Mensual · 1 al mes';
 const TONO:Record<string,string>={Bueno:'g',Conservar:'g',Malo:'a',Cambiar:'a',Inexistente:'r',Adquirir:'r','No aplica':'n'};
 const COLS_INSP='id,kit_id,fecha,nombre_registra,proyecto,lugar,elementos,observaciones,usuario_id,created_at';

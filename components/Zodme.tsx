@@ -28,7 +28,7 @@ const uuid=()=>(typeof crypto!=='undefined'&&'randomUUID' in crypto)?crypto.rand
 const normPlaca=(p:string|null|undefined)=>formatoPlaca(p);
 const fechaLarga=(f:string)=>{ const[y,m,d]=f.split('-').map(Number); return new Date(y,m-1,d).toLocaleDateString('es-CO',{weekday:'long',day:'numeric',month:'long'}); };
 
-const puedeRegistrar=(u:Profile)=>['admin','lider','tecnico'].includes(u.rol);
+const puedeRegistrar=(u:Profile)=>['admin','lider','tecnico','registrador'].includes(u.rol);
 const puedeModificar=(u:Profile,m:MovZodme)=>(!!m.usuario_id&&m.usuario_id===u.id)||['admin','lider'].includes(u.rol);
 
 /** Valores ya usados, del más frecuente al menos frecuente. */
