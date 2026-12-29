@@ -160,7 +160,7 @@ returns integer language plpgsql security definer set search_path = public as $$
 declare n integer;
 begin
   create temp table if not exists _hum_p (ts timestamptz, lat float8, lon float8, vel real, rumbo real, prec real, bat real) on commit drop;
-  delete from _hum_p;
+  delete from _hum_p where true;   -- con «where»: la base bloquea los delete sin condición (safeupdate)
   insert into _hum_p select * from public.hum_puntos_validos(p_puntos) v
    where v.ts between now() - interval '30 days' and now() + interval '10 minutes'
    limit 1000;                                        -- tope por envío
