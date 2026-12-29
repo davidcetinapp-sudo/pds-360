@@ -223,7 +223,7 @@ export function calcularTramos(r: DatosRecorrido, posiciones: Posicion[], indice
   const pausas = r.pausas || [];
   const enVentana = posiciones
     .map(p => ({ t: Date.parse(p.ts), lat: p.lat, lon: p.lon, c: aCTM12(p.lat, p.lon), prec: p.precision ?? null, f: p.fuente ?? null }))
-    .filter(p => p.t >= t0 && p.t <= t1 && !enPausa(p.t, pausas, t1) && (p.prec === null || p.prec <= 60))
+    .filter(p => p.t >= t0 && p.t <= t1 && !enPausa(p.t, pausas, t1) && (p.prec === null || p.prec <= 100))
     .sort((a, b) => a.t - b.t);
   // Traccar manda lo principal; lo de la app solo rellena los huecos (> 20 s sin Traccar), para no mezclar dos GPS.
   const tTraccar = enVentana.filter(p => p.f === 'traccar').map(p => p.t);
