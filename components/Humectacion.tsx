@@ -835,6 +835,23 @@ function Configuracion({ insp, carros, vias, onCambio, showToast }: { insp: Insp
   const[nuevas, setNuevas] = useState<Omit<Via, 'id'>[] | null>(null);
   const[ocupado, setOcupado] = useState(false);
   const archivo = useRef<HTMLInputElement>(null);
+  const[intentos, setIntentos] = useState<{ codigo: string; primero: string; ultimo: string; veces: number; conocido: boolean; recibidos: number; guardados: number; muestra: string | null }[]>([]);
+  const[asignar, setAsignar] = useState<Record<string, string>>({});
+  const verIntentos = useCallback(async () => {
+    const { data, error } = await supabase.from('hum_intentos').select('*').order('ultimo', { ascending: false }).limit(30);
+    if (!error) setIntentos(data || []);
+  }, []);
+  useEffect(() => {
+    const t0 = setTimeout(() => { void verIntentos(); }, 0);
+    const t = setInterval(() => { if (document.visibilityState === 'visible') void verIntentos(); }, 15000);
+    return () => { clearTimeout(t0); clearInterval(t); };
+  }, [verIntentos]);
+  async function asignarTelefono(codigo: string) {
+    const c = carros.find(x => x.id === asignar[codigo]);
+    if (!c) { showToast('err', 'Elige el carrotanque'); return; }
+    if (!window.confirm(`¿Asignar el teléfono «${codigo}» a ${c.placa}? El código anterior (${c.codigo}) deja de funcionar.`)) return;
+    if (await op(supabase.from('hum_carrotanques').update({ codigo }).eq('id', c.id), `Teléfono asignado a ${c.placa}`)) void verIntentos();
+  }
   const url = typeof window !== 'undefined' ? `${window.location.origin}/api/traccar` : '/api/traccar';
 
   async function op(p: PromiseLike<{ error: { message: string } | null }>, ok: string) {
@@ -888,6 +905,32 @@ function Configuracion({ insp, carros, vias, onCambio, showToast }: { insp: Insp
           </div>
           <div className="text-xs text-suave">Última ubicación: {hace(c.ult_ts)}{c.ult_fuente ? ` (${c.ult_fuente === 'traccar' ? 'Traccar' : 'app'})` : ''}</div>
         </div>)}
+      </section>
+
+      <section className="card p-4 space-y-3 lg:col-span-2">
+        <div className="flex justify-between items-center flex-wrap gap-2">
+          <h2 className="font-bold">Teléfonos con Traccar detectados</h2>
+          <button className="text-xs font-semibold text-marca" onClick={() => { void verIntentos(); }}>Actualizar</button>
+        </div>
+        <p className="text-xs text-suave">Cada teléfono que envía a PDS 360 aparece aquí con el identificador que tiene puesto en Traccar. Si sale «sin asignar», elige su carrotanque y toca Asignar: no hace falta escribir el código en el teléfono.</p>
+        {!intentos.length && <p className="text-sm text-suave">Todavía no ha llegado nada de ningún teléfono. Revisa en Traccar la URL del servidor (<b className="break-all">{url}</b>), que el servicio esté encendido y que tenga permiso de ubicación «Siempre».</p>}
+        {intentos.map(i => { const c = carros.find(x => x.codigo.trim().toUpperCase() === i.codigo); return (
+          <div key={i.codigo} className="py-2 border-b border-linea last:border-0 text-sm space-y-1">
+            <div className="flex justify-between gap-2 flex-wrap">
+              <span><code className="bg-fondo px-1 rounded">{i.codigo}</code> · {c ? <b>{c.placa}</b> : <b className="text-alerta">sin asignar</b>}</span>
+              <span className="text-xs text-suave">último envío {hace(i.ultimo)} · {i.veces} {i.veces === 1 ? 'envío' : 'envíos'}</span>
+            </div>
+            {c && i.guardados === 0 && <p className="text-xs text-sol-osc">Llegan envíos pero sin ubicaciones válidas ({i.recibidos} recibidas). Revisa que el GPS del teléfono esté encendido y con la hora automática.</p>}
+            {c && i.guardados > 0 && <p className="text-xs text-verde">Funcionando: {i.guardados} ubicaciones guardadas.</p>}
+            {!c && <div className="flex gap-2 flex-wrap">
+              <select className="input !py-1.5 text-sm flex-1 min-w-[140px]" value={asignar[i.codigo] || ''} onChange={e => setAsignar(a => ({ ...a, [i.codigo]: e.target.value }))}>
+                <option value="">¿Qué carrotanque es?</option>
+                {carros.filter(x => x.activo !== false).map(x => <option key={x.id} value={x.id}>{x.placa}</option>)}
+              </select>
+              <button className="btn-primary !min-h-[34px] text-xs" disabled={ocupado} onClick={() => { void asignarTelefono(i.codigo); }}>Asignar</button>
+            </div>}
+            {i.muestra && <details className="text-[11px] text-suave"><summary className="cursor-pointer">Ver lo que envía</summary><code className="break-all">{i.muestra}</code></details>}
+          </div>); })}
       </section>
 
       <section className="card p-4 space-y-3 lg:col-span-2">

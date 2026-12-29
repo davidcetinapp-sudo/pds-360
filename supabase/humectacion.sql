@@ -248,18 +248,47 @@ begin
 end $$;
 revoke all on function public.hum_limpiar_posiciones() from public, anon, authenticated;
 
+-- Teléfonos que envían (conocidos o no): para diagnosticar y para asignar un teléfono a un carrotanque
+-- sin escribir códigos. Una fila por identificador; los desconocidos se borran a los 7 días.
+create table if not exists public.hum_intentos (
+  codigo    text primary key,
+  primero   timestamptz not null default now(),
+  ultimo    timestamptz not null default now(),
+  veces     integer not null default 1,
+  conocido  boolean not null default false,
+  recibidos integer not null default 0,
+  guardados integer not null default 0,
+  muestra   text
+);
+alter table public.hum_intentos enable row level security;
+drop policy if exists hum_intentos_select on public.hum_intentos;
+create policy hum_intentos_select on public.hum_intentos for select to authenticated using (get_my_role() in ('admin','lider'));
+drop policy if exists hum_intentos_delete on public.hum_intentos;
+create policy hum_intentos_delete on public.hum_intentos for delete to authenticated using (get_my_role() in ('admin','lider'));
+
 -- Se ejecuta sola, como mucho una vez por hora, cuando llegan ubicaciones de Traccar.
-create or replace function public.hum_recibir_traccar(p_codigo text, p_puntos jsonb)
+drop function if exists public.hum_recibir_traccar(text, jsonb);
+create or replace function public.hum_recibir_traccar(p_codigo text, p_puntos jsonb, p_muestra text default null)
 returns integer language plpgsql security definer set search_path = public as $$
-declare v uuid; n integer;
+declare v uuid; n integer := 0; cod text := left(upper(trim(coalesce(p_codigo, ''))), 64); rec integer;
 begin
-  select id into v from public.hum_carrotanques where upper(trim(codigo)) = upper(trim(p_codigo)) and activo;
+  rec := case when jsonb_typeof(p_puntos) = 'array' then jsonb_array_length(p_puntos) else 0 end;
+  select id into v from public.hum_carrotanques where upper(trim(codigo)) = cod and activo;
+  if v is not null then n := public.hum_guardar_puntos(v, p_puntos, 'traccar'); end if;
+  if cod <> '' and (v is not null or exists (select 1 from public.hum_intentos where codigo = cod)
+                    or (select count(*) from public.hum_intentos where not conocido) < 50) then
+    insert into public.hum_intentos as i (codigo, conocido, recibidos, guardados, muestra)
+    values (cod, v is not null, rec, n, left(p_muestra, 400))
+    on conflict (codigo) do update set ultimo = now(), veces = i.veces + 1, conocido = excluded.conocido,
+      recibidos = i.recibidos + excluded.recibidos, guardados = i.guardados + excluded.guardados,
+      muestra = coalesce(excluded.muestra, i.muestra);
+  end if;
   if v is null then return -1; end if;
-  n := public.hum_guardar_puntos(v, p_puntos, 'traccar');
   if not exists (select 1 from public.hum_mantenimiento where clave = 'limpieza' and ult > now() - interval '1 hour') then
     perform public.hum_limpiar_posiciones();
+    delete from public.hum_intentos where not conocido and ultimo < now() - interval '7 days';
   end if;
   return n;
 end $$;
-revoke all on function public.hum_recibir_traccar(text, jsonb) from public;
-grant execute on function public.hum_recibir_traccar(text, jsonb) to anon, authenticated;
+revoke all on function public.hum_recibir_traccar(text, jsonb, text) from public;
+grant execute on function public.hum_recibir_traccar(text, jsonb, text) to anon, authenticated;
