@@ -258,24 +258,51 @@ function Operador({ user, insp, carros, vias, indice, showToast }: { user: Profi
 
   // GPS del teléfono mientras la pantalla está abierta (respaldo de Traccar y vía actual en pantalla)
   const activo = !!actual && actual.estado !== 'finalizado';
+  const[puntosTel, setPuntosTel] = useState(0);
+  const registrar = useCallback((p: GeolocationPosition, tsForzado?: number) => {
+    posRef.current = p; setPos(p); setErrGPS('');
+    const a = leerActual();
+    if (!a || a.estado === 'finalizado' || !a.carrotanque_id || (p.coords.accuracy ?? 999) > 100) return;
+    const pt = { ts: new Date(tsForzado ?? p.timestamp).toISOString(), lat: p.coords.latitude, lon: p.coords.longitude, vel: p.coords.speed != null ? Math.round(p.coords.speed * 36) / 10 : undefined, rumbo: p.coords.heading ?? undefined, prec: Math.round(p.coords.accuracy) };
+    if (agregarPunto({ ...pt, carro: a.carrotanque_id })) setPuntosTel(n => n + 1);
+    setTrack(t => { const u = t[t.length - 1]; return u && Date.parse(pt.ts) - Date.parse(u.ts) < 4000 ? t : [...t, { ts: pt.ts, lat: pt.lat, lon: pt.lon, velocidad: pt.vel ?? null, precision: pt.prec, fuente: 'app' }]; });
+  }, []);
   useEffect(() => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) return;
-    const id = navigator.geolocation.watchPosition(p => {
-      posRef.current = p; setPos(p); setErrGPS('');
-      const a = leerActual();
-      if (a && a.estado !== 'finalizado' && a.carrotanque_id && (p.coords.accuracy ?? 99) <= 60) {
-        const pt = { ts: new Date(p.timestamp).toISOString(), lat: p.coords.latitude, lon: p.coords.longitude, vel: p.coords.speed != null ? Math.round(p.coords.speed * 36) / 10 : undefined, rumbo: p.coords.heading ?? undefined, prec: Math.round(p.coords.accuracy) };
-        agregarPunto({ ...pt, carro: a.carrotanque_id });
-        setTrack(t => { const u = t[t.length - 1]; return u && Date.parse(pt.ts) - Date.parse(u.ts) < 4000 ? t : [...t, { ts: pt.ts, lat: pt.lat, lon: pt.lon, velocidad: pt.vel ?? null, precision: pt.prec, fuente: 'app' }]; });
-      }
-    }, e => setErrGPS(e.code === 1 ? 'El teléfono no da permiso de ubicación a la app.' : 'Buscando señal de GPS…'),
-    { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
+    const id = navigator.geolocation.watchPosition(p => registrar(p),
+      e => setErrGPS(e.code === 1 ? 'El teléfono no da permiso de ubicación a PDS 360: actívalo en el navegador (candado junto a la dirección › Ubicación › Permitir).' : 'Buscando señal de GPS…'),
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 });
     return () => navigator.geolocation.clearWatch(id);
-  }, []);
+  }, [registrar]);
+  // Con el carro quieto el navegador no avisa: se pide la ubicación cada 15 s mientras hay recorrido
+  useEffect(() => {
+    if (!activo || typeof navigator === 'undefined' || !navigator.geolocation) return;
+    const t = setInterval(() => {
+      navigator.geolocation.getCurrentPosition(p => registrar(p), () => {
+        // Quieto, el GPS a veces no entrega una lectura nueva: se repite la última (si es de hace menos de 2 min)
+        const u = posRef.current;
+        if (u && Date.now() - u.timestamp < 120000) registrar(u, Date.now());
+      }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 });
+    }, 15000);
+    return () => clearInterval(t);
+  }, [activo, registrar]);
+  // La pantalla no se apaga mientras hay un recorrido (si se apaga, el navegador deja de tomar ubicaciones)
+  const[pantallaFija, setPantallaFija] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!activo) return;
+    type WL = { release: () => Promise<void> };
+    const nav = navigator as Navigator & { wakeLock?: { request: (t: 'screen') => Promise<WL> } };
+    if (!nav.wakeLock) { const t = setTimeout(() => setPantallaFija(false), 0); return () => clearTimeout(t); }
+    let lock: WL | null = null; let vivo = true;
+    const pedir = () => { if (document.visibilityState !== 'visible') return; nav.wakeLock!.request('screen').then(l => { if (vivo) { lock = l; setPantallaFija(true); } else void l.release(); }).catch(() => setPantallaFija(false)); };
+    pedir();
+    document.addEventListener('visibilitychange', pedir);
+    return () => { vivo = false; document.removeEventListener('visibilitychange', pedir); void lock?.release(); };
+  }, [activo]);
   // Envío periódico
   useEffect(() => {
     if (!activo) return;
-    const t = setInterval(() => { void enviarColaHum(); }, 60000);
+    const t = setInterval(() => { void enviarColaHum(); }, 30000);
     return () => clearInterval(t);
   }, [activo]);
   // Al volver a abrir con un recorrido en curso: el track hasta ahora
@@ -468,7 +495,11 @@ function Operador({ user, insp, carros, vias, indice, showToast }: { user: Profi
         <div className="card p-3"><div className="text-xs text-suave">Recorrido</div><div className="text-2xl font-extrabold">{fmt(km, 1)} km</div></div>
       </div>
       <EstadoTraccar ts={traccarTs} ahora={ahora} />
-      {!traccarOk && <p className="text-xs text-suave">Mientras Traccar no envíe, deja esta pantalla abierta: la app guarda el recorrido con el GPS del teléfono.</p>}
+      <div className={`rounded-xl px-3 py-2 text-xs ${errGPS ? 'bg-alerta-claro text-alerta' : 'bg-fondo text-suave'}`}>
+        <b>GPS de este teléfono:</b> {errGPS || `${puntosTel} ${puntosTel === 1 ? 'punto grabado' : 'puntos grabados'} en este recorrido`}.
+        {' '}{pantallaFija ? 'La pantalla se mantiene encendida.' : 'Deja esta pantalla abierta y encendida: si se apaga, el teléfono deja de grabar.'}
+        {!traccarOk && ' Traccar no está enviando, así que el recorrido depende de esta pantalla.'}
+      </div>
       {!sinAguaYa && <button className="w-full rounded-2xl py-4 text-lg font-extrabold bg-[#f59e0b] text-tinta" onClick={() => { void sinAgua(); }}>💧 Se acabó el agua</button>}
       <div className="grid grid-cols-2 gap-2">
         {!sinAguaYa && <button className="rounded-2xl py-3.5 font-bold text-white bg-suave" onClick={pausar}>{pausado ? '▶ Reanudar' : '⏸ Pausar'}</button>}
